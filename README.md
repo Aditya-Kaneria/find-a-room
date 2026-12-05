@@ -118,3 +118,33 @@ a month. (The GitHub Student Developer Pack raises the limit to 3,000.)
 
 **Storage:** about 14,500 new slot rows a day. The Neon free tier (0.5 GB) holds several
 months. Before it fills, old raw slots will be rolled up into compact forecast statistics.
+
+## Hosting the app (Vercel)
+
+The site and the API deploy as **two Vercel projects from this one repo**, both on the free
+Hobby plan. The site proxies `/api/*` to the API, so the browser only ever sees one address.
+
+| Project | Root directory | Environment variable |
+|---|---|---|
+| API (FastAPI) | `./` (repo root) | `DATABASE_URL`: the Neon string, **pooled** (host contains `-pooler`) |
+| Site (Next.js) | `web` | `API_URL`: the API project's address, e.g. `https://find-a-room-api.vercel.app` (no trailing slash) |
+
+1. **Sign up** at [vercel.com](https://vercel.com) with GitHub, and give it access to this repo only.
+2. **API first:** *Add New → Project*, import the repo, name it (e.g. `find-a-room-api`), keep
+   the root directory as `./`, add `DATABASE_URL`, and deploy. Vercel finds the app through
+   `app.py`. Check `https://<api address>/api/health`; it should say `"ok": true`.
+3. **Then the site:** import the same repo again, name it (e.g. `find-a-room`), set the root
+   directory to `web`, add `API_URL`, and deploy.
+4. Open the site's address and create a poll. Its share link uses that address.
+
+`vercel.json` runs the API in London (`lhr1`), next to Neon and UCL, and keeps `web/`,
+`tests/` and `data/` out of the API bundle. `API_URL` is read at build time: if you change
+it, redeploy the site.
+
+**Optional, fewer builds:** every push rebuilds both projects. To skip unchanged ones, set
+*Settings → Git → Ignored Build Step* to a custom command (exit code 0 skips the build):
+- API: `git diff --quiet HEAD^ HEAD -- src app.py pyproject.toml uv.lock vercel.json .python-version`
+- Site: `git diff --quiet HEAD^ HEAD -- .`
+
+**Good to know:** the API address is public, so anyone who finds it can create polls. That's
+fine for sharing among friends; add rate limiting before promoting the site widely.
