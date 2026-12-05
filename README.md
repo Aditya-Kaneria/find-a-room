@@ -1,0 +1,120 @@
+# Find A Room
+
+Find, plan and forecast UCL bookable study spaces. *(Working title. Unofficial, not affiliated with UCL.)*
+
+UCL's booking site ([library-calendars.ucl.ac.uk](https://library-calendars.ucl.ac.uk/r)) runs on
+Springshare LibCal. Find A Room reads the same public, no-login availability data its pages use.
+It never logs in or books anything; booking happens on UCL's own site through deep links.
+
+## Status
+
+- [x] **Collector:** records every bookable space's availability every 30 minutes
+- [x] **API** (FastAPI): live availability, group search, forecasts
+- [x] **Web app** (Next.js): Find, Browse, Insights
+- [x] **Group polls** (When2Meet-style): share a link, everyone paints their free times, see the best slots with rooms free
+
+## How the collector works
+
+Each run (`findaroom collect`):
+
+1. **Discovery**, about once a day: walks every location and category page and records
+   each room or seat (name, capacity, category). Currently 11 locations, 23 categories, 404 spaces.
+2. **Availability:** one request per category covers the whole booking window
+   (LibCal shows only about 3–4 days ahead). Every 30-minute slot is either `free` or `booked`.
+3. **Diff:** compares with the stored state and writes only new slots and changes, in one
+   transaction.
+
+| Table | What it holds |
+|---|---|
+| `locations`, `categories`, `spaces` | What exists |
+| `slots` | One row per space × 30-minute slot: first seen, current status, `booked_at` and `free_until` (the booking happened between these two times) |
+| `slot_changes` | Every transition (free→booked, booked→free cancellations, →gone) with its time window |
+| `runs` | Every collector run, so gaps in the data are visible |
+
+All timestamps are UTC; LibCal's Europe/London times are converted on the way in.
+A full run takes about 12 seconds and 23 requests, with a pause between each request.
+
+## API
+
+```bash
+uv run findaroom serve          # http://127.0.0.1:8000/docs for interactive docs
+```
+
+| Endpoint | What it answers |
+|---|---|
+| `GET /api/search?people=5&minutes=120&earliest=09:00&latest=19:00` | Every free block that fits the group, across all libraries and every bookable day, each with a booking deep link |
+| `GET /api/availability?date=2026-12-07&location_id=692` | One day's slot grid per space |
+| `GET /api/locations`, `GET /api/spaces` | What exists (filter by `location_id`, `kind=room\|seat\|any`, `min_capacity`) |
+| `GET /api/insights` | Per library: "Book at least 2 days ahead", split into morning, afternoon, evening and night |
+| `GET /api/insights/curve` | Share of slots still free *h* hours before they start (the data behind the advice) |
+| `GET /api/insights/heatmap` | Share booked per weekday × hour |
+| `GET /api/insights/release` | When new days open: how many days ahead, and at what time |
+| `GET /api/health` | Whether the collector is running on schedule |
+| `POST /api/polls` | Create a group poll; returns its id and an admin token |
+| `GET /api/polls/{id}` | The poll, everyone's answers, the best times ranked by who's free, and which rooms fit then |
+| `POST /api/polls/{id}/responses` | Add your name and free slots; returns an edit token |
+| `PUT`/`DELETE /api/polls/{id}/responses/{rid}` | Change or remove an answer (`X-Edit-Token`, or `X-Admin-Token` to remove) |
+| `PUT /api/polls/{id}/booking` | The creator marks which room they booked (`X-Admin-Token`) |
+
+**Live, but polite.** Search and availability fetch LibCal directly, so results are current.
+Each category is cached for 3 minutes and concurrent requests share one fetch, so traffic to
+UCL stays tiny however many people use it. If LibCal is unreachable, responses fall back to
+the collector's stored data, and every response says which it used (`source`, `as_of`).
+
+**Forecasts are honest about sparse data.** A lead-time figure only uses slots that were
+actually being watched at that lead time, and nothing is reported from fewer than 30 slots.
+Until enough history exists, the advice is "Not enough data yet".
+
+**Booking links** open the room's LibCal page on the right day (`/space/<id>?date=...`),
+so you just pick the start time and sign in.
+
+**Polls need no accounts.** The poll link is the only way in: ids are random, and the admin
+and edit tokens stay in the browser that made them (only their hashes are stored). A poll
+can span up to 14 days; best times count only days UCL has opened for booking as "rooms
+free", and say so for days that aren't open yet.
+
+## Running it locally
+
+Two terminals:
+
+```bash
+uv run findaroom serve                 # API on :8000
+```
+
+```bash
+cd web && npm install && npm run dev   # site on http://localhost:3000
+```
+
+See [web/README.md](web/README.md) for the frontend.
+
+## Local development
+
+```bash
+uv sync
+uv run findaroom collect      # writes to data/findaroom.db (SQLite)
+uv run findaroom status       # counts and recent runs
+uv run findaroom serve        # API on :8000
+uv run pytest
+```
+
+Set `DATABASE_URL` to use Postgres instead (see `.env.example`).
+
+## Deploying the collector (GitHub Actions + Neon)
+
+`.github/workflows/collect.yml` runs the collector at :07 and :37 past every hour.
+
+1. **Create the database:** sign up at [neon.tech](https://neon.tech) (free plan), create a
+   project, and copy the connection string (`postgresql://...?sslmode=require`).
+2. **Push this repo** to a **private** GitHub repository.
+3. **Add the secret:** in the repo, go to *Settings → Secrets and variables → Actions →
+   New repository secret*. Name it `DATABASE_URL` and paste the Neon string as its value.
+4. **Test it:** under *Actions → collect → Run workflow*, start a run. It should finish green
+   in under a minute and print `ok requests=46 ...`.
+5. Done. Scheduled runs start on their own. To check the data from your laptop:
+   `DATABASE_URL='<neon string>' uv run findaroom status`.
+
+**Cost:** each run is billed as 1 minute, so about 1,450 of the 2,000 free private-repo minutes
+a month. (The GitHub Student Developer Pack raises the limit to 3,000.)
+
+**Storage:** about 14,500 new slot rows a day. The Neon free tier (0.5 GB) holds several
+months. Before it fills, old raw slots will be rolled up into compact forecast statistics.

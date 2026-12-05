@@ -1,0 +1,810 @@
+"""Find A Room HTTP API (FastAPI).
+
+Run with ``uv run findaroom serve`` and open http://127.0.0.1:8000/docs for
+interactive documentation.
+
+Endpoints:
+  GET /api/health                 collector freshness
+  GET /api/locations              libraries with their categories
+  GET /api/spaces                 rooms and seats, filterable
+  GET /api/availability           one day's slots per space (live)
+  GET /api/search                 free blocks for a group, across days (live)
+  GET /api/insights               "book at least X ahead" per library
+  GET /api/insights/curve         availability-vs-lead-time curve
+  GET /api/insights/heatmap       how busy each weekday × hour is
+  GET /api/insights/release       when new slots open
+
+  POST   /api/polls                          create a group poll
+  GET    /api/polls/{id}                     poll, answers, best times + rooms
+  POST   /api/polls/{id}/responses           add your availability
+  PUT    /api/polls/{id}/responses/{rid}     edit it (X-Edit-Token)
+  DELETE /api/polls/{id}/responses/{rid}     remove it (X-Edit-Token or X-Admin-Token)
+  PUT    /api/polls/{id}/booking             record the booked room (X-Admin-Token)
+"""
+
+from __future__ import annotations
+
+import os
+import time as _time
+from contextlib import asynccontextmanager
+from datetime import date, datetime, time, timedelta
+from typing import Literal
+
+from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+
+from . import db, insights, polls
+from .collect import LONDON
+from .libcal import booking_url
+from .live import AvailabilityService, CategoryAvailability, SpaceInfo
+from .search import find_blocks
+
+Kind = Literal["room", "seat", "any"]
+
+# --------------------------------------------------------------------------- models
+
+
+class SpaceOut(BaseModel):
+    id: int
+    name: str
+    capacity: int
+    kind: str
+    location_id: int
+    location_name: str
+    category_id: int
+    category_name: str
+    url: str
+
+
+class SlotOut(BaseModel):
+    start: datetime
+    end: datetime
+    status: str
+
+
+class SpaceDay(BaseModel):
+    space: SpaceOut
+    booking_url: str
+    slots: list[SlotOut]
+    free_minutes: int
+
+
+class Freshness(BaseModel):
+    as_of: datetime | None  # oldest data in the response
+    source: Literal["live", "stored", "mixed", "none"]
+    bookable_until: date | None  # last day UCL currently lets you book
+
+
+class AvailabilityOut(Freshness):
+    date: date
+    spaces: list[SpaceDay]
+
+
+class BlockOut(BaseModel):
+    space: SpaceOut
+    start: datetime
+    end: datetime
+    minutes: int
+    booking_url: str
+
+
+class SearchOut(Freshness):
+    people: int
+    minutes: int
+    date_from: date
+    date_to: date
+    count: int
+    results: list[BlockOut]
+
+
+class CategoryOut(BaseModel):
+    id: int
+    name: str
+    kind: str
+    spaces: int
+
+
+class LocationOut(BaseModel):
+    id: int
+    name: str
+    rooms: int
+    seats: int
+    max_capacity: int
+    categories: list[CategoryOut]
+
+
+class HealthOut(BaseModel):
+    ok: bool
+    last_run: datetime | None
+    last_run_ok: bool | None
+    data_since: datetime | None
+    spaces: int
+    slots: int
+
+
+class BandOut(BaseModel):
+    slots: int
+    booked_share: float | None
+    book_by_hours: int | None
+    advice: str
+
+
+class InsightOut(BaseModel):
+    location_id: int
+    location_name: str
+    kind: str
+    slots: int
+    data_since: datetime | None
+    booked_share: float | None
+    book_by_hours: int | None
+    advice: str
+    by_band: dict[str, BandOut]
+
+
+class CurvePointOut(BaseModel):
+    hours: int
+    free_share: float | None
+    sample: int
+
+
+class HeatCellOut(BaseModel):
+    weekday: int
+    hour: int
+    slots: int
+    booked_share: float | None
+
+
+# --------------------------------------------------------------------------- app
+
+state: dict = {}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    engine = db.get_engine()
+    state["engine"] = engine
+    state["service"] = AvailabilityService(engine)
+    yield
+    await state["service"].aclose()
+    engine.dispose()
+
+
+app = FastAPI(
+    title="Find A Room API",
+    version="0.1.0",
+    description="Unofficial availability, search and forecasts for UCL bookable study spaces.",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(","),
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["*"],
+)
+
+
+def _service() -> AvailabilityService:
+    return state["service"]
+
+
+def _engine():
+    return state["engine"]
+
+
+def _space_out(s: SpaceInfo) -> SpaceOut:
+    return SpaceOut(
+        id=s.id,
+        name=s.name,
+        capacity=s.capacity,
+        kind=s.kind,
+        location_id=s.location_id,
+        location_name=s.location_name,
+        category_id=s.category_id,
+        category_name=s.category_name,
+        url=s.url,
+    )
+
+
+def _local(t: datetime) -> datetime:
+    return t.astimezone(LONDON)
+
+
+def _matching_spaces(
+    location_id: list[int] | None, kind: Kind, min_capacity: int = 0
+) -> dict[int, SpaceInfo]:
+    cat = _service().catalogue
+    cat.refresh_if_stale()
+    return {
+        s.id: s
+        for s in cat.spaces.values()
+        if (not location_id or s.location_id in location_id)
+        and (kind == "any" or s.kind == kind)
+        and (s.kind == "seat" or s.capacity >= min_capacity)
+    }
+
+
+def _freshness(results: list[CategoryAvailability]) -> dict:
+    if not results:
+        return {"as_of": None, "source": "none", "bookable_until": None}
+    sources = {r.source for r in results}
+    last_day = max(
+        (_local(s[-1].start).date() for r in results for s in r.slots.values() if s),
+        default=None,
+    )
+    return {
+        "as_of": _local(min(r.as_of for r in results)),
+        "source": sources.pop() if len(sources) == 1 else "mixed",
+        "bookable_until": last_day,
+    }
+
+
+async def _fetch(spaces: dict[int, SpaceInfo]) -> tuple[list[CategoryAvailability], dict[int, list]]:
+    results = await _service().categories(sorted({s.category_id for s in spaces.values()}))
+    slots = {sid: sl for r in results for sid, sl in r.slots.items() if sid in spaces}
+    return results, slots
+
+
+def _parse_hhmm(value: str | None, name: str) -> time | None:
+    if not value:
+        return None
+    try:
+        return time.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(422, f"{name} must be HH:MM") from None
+
+
+# --------------------------------------------------------------------------- routes
+
+
+@app.get("/api/health", response_model=HealthOut)
+def health():
+    with _engine().connect() as conn:
+        last = conn.execute(select(db.runs).order_by(db.runs.c.started_at.desc()).limit(1)).first()
+        since = conn.execute(select(func.min(db.runs.c.started_at)).where(db.runs.c.ok)).scalar()
+        n_spaces = conn.execute(select(func.count()).select_from(db.spaces)).scalar()
+        n_slots = conn.execute(select(func.count()).select_from(db.slots)).scalar()
+    stale = last is None or db.utcnow() - last.started_at > timedelta(hours=2)
+    return HealthOut(
+        ok=not stale and bool(last and last.ok),
+        last_run=_local(last.started_at) if last else None,
+        last_run_ok=last.ok if last else None,
+        data_since=_local(since) if since else None,
+        spaces=n_spaces,
+        slots=n_slots,
+    )
+
+
+@app.get("/api/locations", response_model=list[LocationOut])
+def locations():
+    cat = _service().catalogue
+    cat.refresh_if_stale()
+    out = []
+    for lid, name in sorted(cat.locations.items(), key=lambda kv: kv[1]):
+        spaces = [s for s in cat.spaces.values() if s.location_id == lid]
+        if not spaces:
+            continue
+        cats = []
+        for cid, (loc, cname, is_seat) in cat.categories.items():
+            if loc != lid:
+                continue
+            n = sum(1 for s in spaces if s.category_id == cid)
+            cats.append(CategoryOut(id=cid, name=cname, kind="seat" if is_seat else "room", spaces=n))
+        rooms = [s for s in spaces if s.kind == "room"]
+        out.append(
+            LocationOut(
+                id=lid,
+                name=name,
+                rooms=len(rooms),
+                seats=len(spaces) - len(rooms),
+                max_capacity=max((s.capacity for s in rooms), default=0),
+                categories=sorted(cats, key=lambda c: (c.kind, c.name)),
+            )
+        )
+    return out
+
+
+@app.get("/api/spaces", response_model=list[SpaceOut])
+def spaces(
+    location_id: list[int] | None = Query(None),
+    kind: Kind = "room",
+    min_capacity: int = Query(0, ge=0),
+):
+    found = _matching_spaces(location_id, kind, min_capacity)
+    return [_space_out(s) for s in sorted(found.values(), key=lambda s: (s.location_name, s.name))]
+
+
+@app.get("/api/availability", response_model=AvailabilityOut)
+async def availability(
+    day: date | None = Query(None, alias="date", description="Defaults to today (London)"),
+    location_id: list[int] | None = Query(None),
+    kind: Kind = "room",
+    min_capacity: int = Query(0, ge=0),
+):
+    day = day or db.utcnow().astimezone(LONDON).date()
+    found = _matching_spaces(location_id, kind, min_capacity)
+    results, slots = await _fetch(found)
+    rows = []
+    for sid, space in found.items():
+        today = [s for s in slots.get(sid, []) if _local(s.start).date() == day]
+        if not today:
+            continue
+        rows.append(
+            SpaceDay(
+                space=_space_out(space),
+                booking_url=booking_url(space.url, day),
+                slots=[SlotOut(start=_local(s.start), end=_local(s.end), status=s.status) for s in today],
+                free_minutes=sum(
+                    int((s.end - s.start).total_seconds() // 60) for s in today if s.status == "free"
+                ),
+            )
+        )
+    rows.sort(key=lambda r: (r.space.location_name, r.space.name))
+    return AvailabilityOut(date=day, spaces=rows, **_freshness(results))
+
+
+@app.get("/api/search", response_model=SearchOut)
+async def search(
+    people: int = Query(1, ge=1, le=30),
+    minutes: int = Query(60, ge=30, le=12 * 60, multiple_of=30),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    earliest: str | None = Query(None, description="HH:MM, local"),
+    latest: str | None = Query(None, description="HH:MM, local"),
+    location_id: list[int] | None = Query(None),
+    kind: Kind = "room",
+    limit: int = Query(200, ge=1, le=1000),
+):
+    now = db.utcnow()
+    today = now.astimezone(LONDON).date()
+    date_from = max(date_from or today, today)
+    date_to = date_to or today + timedelta(days=14)
+    if date_to < date_from:
+        raise HTTPException(422, "date_to is before date_from")
+    lo, hi = _parse_hhmm(earliest, "earliest"), _parse_hhmm(latest, "latest")
+    if lo and hi and hi <= lo:
+        raise HTTPException(422, "latest must be after earliest")
+
+    found = _matching_spaces(location_id, kind, people)
+    results, slots = await _fetch(found)
+    blocks = find_blocks(
+        found,
+        slots,
+        people=people,
+        minutes=minutes,
+        date_from=date_from,
+        date_to=date_to,
+        earliest=lo,
+        latest=hi,
+        now=now,
+    )
+    return SearchOut(
+        people=people,
+        minutes=minutes,
+        date_from=date_from,
+        date_to=date_to,
+        count=len(blocks),
+        results=[
+            BlockOut(
+                space=_space_out(b.space),
+                start=_local(b.start),
+                end=_local(b.end),
+                minutes=b.minutes,
+                booking_url=booking_url(b.space.url, _local(b.start).date()),
+            )
+            for b in blocks[:limit]
+        ],
+        **_freshness(results),
+    )
+
+
+# -- insights (computed from history; cached briefly since they change slowly)
+
+_INSIGHT_TTL_S = 600
+_insight_cache: dict[tuple, tuple[float, object]] = {}
+
+
+def _cached(key: tuple, compute):
+    hit = _insight_cache.get(key)
+    if hit and _time.monotonic() - hit[0] < _INSIGHT_TTL_S:
+        return hit[1]
+    value = compute()
+    _insight_cache[key] = (_time.monotonic(), value)
+    return value
+
+
+@app.get("/api/insights", response_model=list[InsightOut])
+def insights_summary(kind: Literal["room", "seat"] = "room"):
+    def compute():
+        cat = _service().catalogue
+        cat.refresh_if_stale()
+        now = db.utcnow()
+        out = []
+        with _engine().connect() as conn:
+            for lid, name in sorted(cat.locations.items(), key=lambda kv: kv[1]):
+                if not any(s.location_id == lid and s.kind == kind for s in cat.spaces.values()):
+                    continue
+                s = insights.summarise(conn, now, lid, kind)
+                out.append(
+                    InsightOut(
+                        location_id=lid,
+                        location_name=name,
+                        kind=kind,
+                        slots=s.slots,
+                        data_since=s.data_since,
+                        booked_share=s.booked_share,
+                        book_by_hours=s.book_by_hours,
+                        advice=s.advice,
+                        by_band={k: BandOut(**v) for k, v in s.by_band.items()},
+                    )
+                )
+        return out
+
+    return _cached(("summary", kind), compute)
+
+
+@app.get("/api/insights/curve", response_model=list[CurvePointOut])
+def insights_curve(
+    location_id: list[int] | None = Query(None),
+    category_id: list[int] | None = Query(None),
+    kind: Literal["room", "seat"] = "room",
+    band: Literal["morning", "afternoon", "evening", "night"] | None = None,
+):
+    def compute():
+        with _engine().connect() as conn:
+            obs = insights.load_observed(
+                conn, db.utcnow(), location_ids=location_id, category_ids=category_id, kind=kind
+            )
+        if band:
+            obs = [o for o in obs if insights.band_of(o.start_local.hour) == band]
+        return [CurvePointOut(**vars(p)) for p in insights.availability_curve(obs)]
+
+    key = ("curve", tuple(location_id or ()), tuple(category_id or ()), kind, band)
+    return _cached(key, compute)
+
+
+@app.get("/api/insights/heatmap", response_model=list[HeatCellOut])
+def insights_heatmap(
+    location_id: list[int] | None = Query(None),
+    kind: Literal["room", "seat"] = "room",
+):
+    def compute():
+        with _engine().connect() as conn:
+            obs = insights.load_observed(conn, db.utcnow(), location_ids=location_id, kind=kind)
+        return [HeatCellOut(**c) for c in insights.heatmap(obs)]
+
+    return _cached(("heatmap", tuple(location_id or ()), kind), compute)
+
+
+@app.get("/api/insights/release")
+def insights_release(
+    location_id: list[int] | None = Query(None),
+    kind: Literal["room", "seat"] = "room",
+):
+    def compute():
+        with _engine().connect() as conn:
+            obs = insights.load_observed(conn, db.utcnow(), location_ids=location_id, kind=kind)
+            return insights.release_pattern(conn, obs)
+
+    return _cached(("release", tuple(location_id or ()), kind), compute)
+
+
+# --------------------------------------------------------------------------- group polls
+
+MAX_RESPONSES = 50
+
+
+class PollIn(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    people: int = Field(ge=1, le=30)
+    minutes: int = Field(ge=30, le=8 * 60, multiple_of=30)
+    date_from: str
+    date_to: str
+    earliest: str = "09:00"
+    latest: str = "21:00"
+    location_ids: list[int] = Field(default_factory=list, max_length=50)
+
+
+class PollCreated(BaseModel):
+    id: str
+    admin_token: str
+
+
+class AnswerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    available: list[str] = Field(default_factory=list, max_length=2000)
+
+
+class AnswerOut(BaseModel):
+    id: int
+    name: str
+    available: list[str]
+
+
+class AnswerSaved(AnswerOut):
+    edit_token: str | None = None  # only returned when the answer is created
+
+
+class RoomOption(BaseModel):
+    space: SpaceOut
+    booking_url: str
+
+
+class OptionOut(BaseModel):
+    start: str
+    end: str
+    free: list[str]
+    missing: list[str]
+    bookable: bool
+    room_count: int
+    rooms: list[RoomOption]  # the best few, snuggest fit first
+
+
+class BookingIn(BaseModel):
+    space_id: int | None  # None clears the booking
+    start: str | None = None
+    end: str | None = None
+
+
+class BookingOut(BaseModel):
+    space: SpaceOut
+    start: str
+    end: str
+    booking_url: str
+
+
+class PollOut(Freshness):
+    id: str
+    title: str
+    people: int
+    minutes: int
+    date_from: str
+    date_to: str
+    earliest: str
+    latest: str
+    location_ids: list[int]
+    days: list[str]
+    times: list[str]  # slot start times within each day, "HH:MM"
+    answers: list[AnswerOut]
+    options: list[OptionOut]
+    rooms_free: dict[str, int]  # slot key -> fitting rooms free (bookable days only)
+    booking: BookingOut | None
+
+
+def _poll_row(conn, poll_id: str):
+    row = conn.execute(select(db.polls).where(db.polls.c.id == poll_id)).first()
+    if row is None:
+        raise HTTPException(404, "No poll with that link. It may have been mistyped.")
+    return row
+
+
+def _clean_name(name: str) -> str:
+    name = " ".join(name.split())
+    if not name:
+        raise HTTPException(422, "Please enter a name")
+    return name
+
+
+@app.post("/api/polls", response_model=PollCreated, status_code=201)
+def create_poll(body: PollIn):
+    err = polls.validate_settings(body.date_from, body.date_to, body.earliest, body.latest, body.minutes)
+    if err:
+        raise HTTPException(422, err)
+    token = polls.new_token()
+    with _engine().begin() as conn:
+        for _ in range(5):  # ids are random; retry on the (astronomically rare) clash
+            poll_id = polls.new_id()
+            if conn.execute(select(db.polls.c.id).where(db.polls.c.id == poll_id)).first() is None:
+                break
+        conn.execute(
+            db.polls.insert().values(
+                id=poll_id,
+                title=" ".join(body.title.split()),
+                people=body.people,
+                minutes=body.minutes,
+                date_from=body.date_from,
+                date_to=body.date_to,
+                earliest=body.earliest,
+                latest=body.latest,
+                location_ids=",".join(map(str, body.location_ids)),
+                admin_token_hash=polls.hash_token(token),
+                created_at=db.utcnow(),
+            )
+        )
+    return PollCreated(id=poll_id, admin_token=token)
+
+
+@app.get("/api/polls/{poll_id}", response_model=PollOut)
+async def get_poll(poll_id: str):
+    with _engine().connect() as conn:
+        p = _poll_row(conn, poll_id)
+        rows = conn.execute(
+            select(db.poll_responses)
+            .where(db.poll_responses.c.poll_id == poll_id)
+            .order_by(db.poll_responses.c.created_at)
+        ).all()
+
+    grid = polls.grid_keys(p.date_from, p.date_to, p.earliest, p.latest)
+    answers = [
+        AnswerOut(id=r.id, name=r.name, available=[k for k in r.available.split(",") if k]) for r in rows
+    ]
+    location_ids = [int(x) for x in p.location_ids.split(",") if x]
+
+    found = _matching_spaces(location_ids or None, "room", p.people)
+    results, slots = await _fetch(found)
+    fresh = _freshness(results)
+    bookable_until = fresh["bookable_until"].isoformat() if fresh["bookable_until"] else None
+    free = polls.free_starts(slots)
+
+    options = polls.best_options(
+        grid,
+        [(a.name, set(a.available)) for a in answers],
+        p.minutes,
+        free,
+        bookable_until,
+        now=db.utcnow(),
+    )
+
+    def room_options(opt: polls.Option) -> list[RoomOption]:
+        rooms = sorted((found[i] for i in opt.room_ids), key=lambda s: (s.capacity, s.location_name, s.name))
+        day = date.fromisoformat(opt.start[:10])
+        return [RoomOption(space=_space_out(s), booking_url=booking_url(s.url, day)) for s in rooms[:3]]
+
+    booking = None
+    if p.booked_space_id and p.booked_start:
+        cat = _service().catalogue
+        cat.refresh_if_stale()
+        space = cat.spaces.get(p.booked_space_id)
+        if space:
+            booking = BookingOut(
+                space=_space_out(space),
+                start=p.booked_start,
+                end=p.booked_end or p.booked_start,
+                booking_url=booking_url(space.url, date.fromisoformat(p.booked_start[:10])),
+            )
+
+    times = sorted({k[11:] for k in grid})
+    return PollOut(
+        id=p.id,
+        title=p.title,
+        people=p.people,
+        minutes=p.minutes,
+        date_from=p.date_from,
+        date_to=p.date_to,
+        earliest=p.earliest,
+        latest=p.latest,
+        location_ids=location_ids,
+        days=sorted({k[:10] for k in grid}),
+        times=times,
+        answers=answers,
+        options=[
+            OptionOut(
+                start=o.start,
+                end=o.end,
+                free=o.free,
+                missing=o.missing,
+                bookable=o.bookable,
+                room_count=len(o.room_ids),
+                rooms=room_options(o),
+            )
+            for o in options
+        ],
+        rooms_free=polls.rooms_free_by_slot(grid, free, bookable_until),
+        booking=booking,
+        **fresh,
+    )
+
+
+def _valid_keys(p, available: list[str]) -> str:
+    grid = set(polls.grid_keys(p.date_from, p.date_to, p.earliest, p.latest))
+    return ",".join(sorted({k for k in available if k in grid}))
+
+
+@app.post("/api/polls/{poll_id}/responses", response_model=AnswerSaved, status_code=201)
+def add_answer(poll_id: str, body: AnswerIn):
+    name = _clean_name(body.name)
+    token = polls.new_token()
+    now = db.utcnow()
+    with _engine().begin() as conn:
+        p = _poll_row(conn, poll_id)
+        existing = (
+            conn.execute(select(db.poll_responses.c.name).where(db.poll_responses.c.poll_id == poll_id))
+            .scalars()
+            .all()
+        )
+        if len(existing) >= MAX_RESPONSES:
+            raise HTTPException(409, "This poll is full")
+        taken = next((n for n in existing if n.casefold() == name.casefold()), None)
+        if taken:
+            raise HTTPException(
+                409,
+                f"Someone called {taken} has already answered. Use a different name, e.g. add an initial.",
+            )
+        available = _valid_keys(p, body.available)
+        rid = conn.execute(
+            db.poll_responses.insert().values(
+                poll_id=poll_id,
+                name=name,
+                available=available,
+                edit_token_hash=polls.hash_token(token),
+                created_at=now,
+                updated_at=now,
+            )
+        ).inserted_primary_key[0]
+    return AnswerSaved(id=rid, name=name, available=[k for k in available.split(",") if k], edit_token=token)
+
+
+def _answer_row(conn, poll_id: str, rid: int):
+    row = conn.execute(
+        select(db.poll_responses).where(db.poll_responses.c.id == rid, db.poll_responses.c.poll_id == poll_id)
+    ).first()
+    if row is None:
+        raise HTTPException(404, "Answer not found")
+    return row
+
+
+@app.put("/api/polls/{poll_id}/responses/{rid}", response_model=AnswerSaved)
+def edit_answer(poll_id: str, rid: int, body: AnswerIn, x_edit_token: str | None = Header(None)):
+    name = _clean_name(body.name)
+    with _engine().begin() as conn:
+        p = _poll_row(conn, poll_id)
+        row = _answer_row(conn, poll_id, rid)
+        if not polls.token_matches(x_edit_token, row.edit_token_hash):
+            raise HTTPException(403, "You can only edit your own answer")
+        others = (
+            conn.execute(
+                select(db.poll_responses.c.name).where(
+                    db.poll_responses.c.poll_id == poll_id, db.poll_responses.c.id != rid
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if name.casefold() in {n.casefold() for n in others}:
+            raise HTTPException(409, f"Someone else is already called {name}")
+        available = _valid_keys(p, body.available)
+        conn.execute(
+            db.poll_responses.update()
+            .where(db.poll_responses.c.id == rid)
+            .values(name=name, available=available, updated_at=db.utcnow())
+        )
+    return AnswerSaved(id=rid, name=name, available=[k for k in available.split(",") if k])
+
+
+@app.delete("/api/polls/{poll_id}/responses/{rid}", status_code=204)
+def delete_answer(
+    poll_id: str,
+    rid: int,
+    x_edit_token: str | None = Header(None),
+    x_admin_token: str | None = Header(None),
+):
+    with _engine().begin() as conn:
+        p = _poll_row(conn, poll_id)
+        row = _answer_row(conn, poll_id, rid)
+        if not (
+            polls.token_matches(x_edit_token, row.edit_token_hash)
+            or polls.token_matches(x_admin_token, p.admin_token_hash)
+        ):
+            raise HTTPException(403, "Not allowed")
+        conn.execute(db.poll_responses.delete().where(db.poll_responses.c.id == rid))
+    return Response(status_code=204)
+
+
+@app.put("/api/polls/{poll_id}/booking", status_code=204)
+def set_booking(poll_id: str, body: BookingIn, x_admin_token: str | None = Header(None)):
+    with _engine().begin() as conn:
+        p = _poll_row(conn, poll_id)
+        if not polls.token_matches(x_admin_token, p.admin_token_hash):
+            raise HTTPException(403, "Only the poll's creator can do that")
+        if body.space_id is None:
+            values = {"booked_space_id": None, "booked_start": None, "booked_end": None}
+        else:
+            grid = set(polls.grid_keys(p.date_from, p.date_to, p.earliest, p.latest))
+            if body.start not in grid or not body.end or body.end <= body.start:
+                raise HTTPException(422, "start must be a slot in the poll, and end after it")
+            if conn.execute(select(db.spaces.c.id).where(db.spaces.c.id == body.space_id)).first() is None:
+                raise HTTPException(422, "Unknown room")
+            values = {"booked_space_id": body.space_id, "booked_start": body.start, "booked_end": body.end}
+        conn.execute(db.polls.update().where(db.polls.c.id == poll_id).values(**values))
+    return Response(status_code=204)

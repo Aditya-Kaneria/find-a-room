@@ -1,0 +1,125 @@
+@import "tailwindcss";
+
+/*
+ * Find A Room design tokens: light, warm, friendly.
+ * Cream page, white cards, one orange→coral gradient used sparingly.
+ */
+@theme {
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+
+  --color-page: #f6efe7;
+  --color-surface: #ffffff;
+  --color-sunken: #faf6f1;
+  --color-line: #ece2d7;
+  --color-line-strong: #dfd2c4;
+
+  --color-ink: #231b16;
+  --color-ink-2: #5f544b;
+  --color-ink-3: #988b80;
+
+  --color-accent: #f2622e;
+  --color-accent-deep: #d94b1c;
+  --color-coral: #ec3f55;
+  --color-accent-soft: #ffeadf;
+  --color-accent-tint: #fff5ef;
+
+  --color-sun: #fcebaa;
+  --color-sun-ink: #6b5300;
+
+  --color-free: #f2622e;
+  --color-free-soft: #ffd8c4;
+  --color-busy: #ece2d7;
+
+  --radius-card: 1.5rem;
+  --shadow-card: 0 1px 2px rgb(60 36 20 / 0.04), 0 8px 24px -12px rgb(60 36 20 / 0.12);
+  --shadow-lift: 0 2px 4px rgb(60 36 20 / 0.06), 0 16px 32px -12px rgb(60 36 20 / 0.18);
+}
+
+@layer base {
+  html {
+    background: var(--color-page);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  body {
+    font-family: var(--font-sans);
+  }
+  ::selection {
+    background: var(--color-accent-soft);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@utility bg-brand {
+  background-image: linear-gradient(135deg, var(--color-accent) 0%, var(--color-coral) 100%);
+}
+
+@utility text-brand {
+  background-image: linear-gradient(135deg, var(--color-accent) 0%, var(--color-coral) 100%);
+  background-clip: text;
+  color: transparent;
+}
+
+@utility card {
+  background: var(--color-surface);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Booked time: soft diagonal hatching, so "busy" reads as texture, not alarm. */
+@utility hatch {
+  background-color: var(--color-busy);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0 4px,
+    rgb(255 255 255 / 0.55) 4px 6px
+  );
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+
+@utility skeleton {
+  border-radius: 0.75rem;
+  background: linear-gradient(90deg, #f1e8de 25%, #f8f2eb 50%, #f1e8de 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@utility rise {
+  animation: rise 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

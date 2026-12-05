@@ -1,0 +1,33 @@
+# Runs the collector every 30 minutes on GitHub's servers.
+# Needs one repository secret: DATABASE_URL (the Neon connection string).
+name: collect
+
+on:
+  schedule:
+    # Minutes 7 and 37 rather than :00/:30, when GitHub's scheduler is busiest.
+    - cron: "7,37 * * * *"
+  workflow_dispatch: # adds a "Run workflow" button for manual runs
+
+# Never run two collectors at once: the second would see a half-written state.
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5 # a hung run can't burn the free minutes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --frozen --no-dev
+      - name: Collect
+        run: uv run --no-dev findaroom collect
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
