@@ -1,4 +1,9 @@
-"""Housekeeping, run after each collector run: delete expired polls and old counters."""
+"""Housekeeping after each collector run.
+
+Rolls finished slots up into forecast statistics (and prunes old raw slots),
+refreshes the forecast backtest once a day, and deletes expired polls and old
+rate-limit counters.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,7 @@ from datetime import timedelta
 
 from sqlalchemy.engine import Engine
 
-from . import db, polls, ratelimit
+from . import db, forecast, polls, ratelimit, rollup
 from .collect import LONDON
 
 log = logging.getLogger(__name__)
@@ -19,6 +24,9 @@ class Pruned:
     polls: int = 0
     answers: int = 0
     rate_counters: int = 0
+    rolled_up_slots: int = 0
+    raw_slots_deleted: int = 0
+    backtest_weeks: int | None = None  # None: not refreshed this run
 
 
 def prune_polls(engine: Engine) -> tuple[int, int]:
@@ -34,8 +42,20 @@ def prune_polls(engine: Engine) -> tuple[int, int]:
     return n, answers
 
 
+def refresh_backtest(engine: Engine) -> int | None:
+    """Re-run the backtest if it hasn't run today (it replays the whole history)."""
+    today = db.utcnow().astimezone(LONDON).date()
+    with engine.connect() as conn:
+        if forecast.load_backtest(conn).get("computed_on") == today.isoformat():
+            return None
+    return forecast.store_backtest(engine, today)["weeks"]
+
+
 def run(engine: Engine) -> Pruned:
     out = Pruned()
+    r = rollup.rollup(engine)
+    out.rolled_up_slots, out.raw_slots_deleted = r.slots, r.pruned_slots
+    out.backtest_weeks = refresh_backtest(engine)
     out.polls, out.answers = prune_polls(engine)
     out.rate_counters = ratelimit.prune(engine)
     return out

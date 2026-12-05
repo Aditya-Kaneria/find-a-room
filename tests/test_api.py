@@ -53,6 +53,8 @@ def client(db_url, monkeypatch):
     engine.dispose()
     from findaroom import api
 
+    api._insight_cache.clear()  # module-level caches would leak between tests
+    api._reads.hits.clear()
     with TestClient(api.app) as c:
         api.state["service"].client = FakeAsyncClient()
         yield c

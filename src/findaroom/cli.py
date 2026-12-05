@@ -22,7 +22,12 @@ def cmd_collect(args: argparse.Namespace) -> int:
     )
     try:
         pruned = maintenance.run(engine)
-        print(f"pruned polls={pruned.polls} answers={pruned.answers} rate_counters={pruned.rate_counters}")
+        print(
+            f"housekeeping rolled_up={pruned.rolled_up_slots} raw_deleted={pruned.raw_slots_deleted} "
+            f"backtest_weeks={'-' if pruned.backtest_weeks is None else pruned.backtest_weeks} "
+            f"polls_deleted={pruned.polls} answers_deleted={pruned.answers} "
+            f"rate_counters={pruned.rate_counters}"
+        )
     except Exception as e:  # noqa: BLE001 - housekeeping must never fail a collection
         print(f"prune failed: {e}", file=sys.stderr)
     # Some categories failing is tolerable; all of them failing is not.

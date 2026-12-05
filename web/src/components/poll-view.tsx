@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { type MyAnswer, type Poll, type PollOption, pollStore, send, useApi } from "@/lib/api";
+import { type Forecast, type MyAnswer, type Poll, type PollOption, pollStore, send, useApi } from "@/lib/api";
 import { dayLabel, duration, isoDay, libraryName, roomName, shortDay } from "@/lib/format";
 import { RAMP } from "./charts";
 import { GroupGrid, PaintGrid } from "./poll-grid";
@@ -221,6 +221,7 @@ export function PollView() {
                   today={today}
                   top={i === 0}
                   isAdmin={!!admin}
+                  poll={poll}
                   bookedSpaceId={poll.booking?.start === o.start ? poll.booking.space.id : null}
                   onBook={(sid) => markBooked(sid, o)}
                 />
@@ -364,6 +365,7 @@ function OptionCard({
   today,
   top,
   isAdmin,
+  poll,
   bookedSpaceId,
   onBook,
 }: {
@@ -372,6 +374,7 @@ function OptionCard({
   today: string;
   top: boolean;
   isAdmin: boolean;
+  poll: Poll;
   bookedSpaceId: number | null;
   onBook: (spaceId: number) => void;
 }) {
@@ -392,7 +395,7 @@ function OptionCard({
       {!everyone && <p className="-mt-1 text-sm text-ink-2">Not {o.missing.join(", ")}</p>}
 
       {!o.bookable ? (
-        <p className="rounded-xl bg-sunken px-3 py-2 text-sm text-ink-2">UCL hasn&apos;t opened this day for booking yet. Rooms show here once it does.</p>
+        <NotOpenYet poll={poll} option={o} />
       ) : o.room_count === 0 ? (
         <p className="rounded-xl bg-sunken px-3 py-2 text-sm text-ink-2">No room for {total > 0 ? "the group" : "you"} is free then.</p>
       ) : (
@@ -427,6 +430,80 @@ function OptionCard({
       )}
     </article>
   );
+}
+
+/** A day UCL hasn't opened yet: when it should open, how fast rooms go, and a reminder. */
+function NotOpenYet({ poll, option }: { poll: Poll; option: PollOption }) {
+  const { data: f } = useApi<Forecast>("/insights/forecast", {
+    date: option.start.slice(0, 10),
+    start: option.start.slice(11),
+    people: poll.people,
+    location_id: poll.location_ids.length === 1 ? poll.location_ids[0] : null,
+  });
+  const [now] = useState(() => Date.now());
+  const opens = f?.opens_at ? new Date(f.opens_at) : null;
+  const future = opens !== null && opens.getTime() > now;
+  const when = opens?.toLocaleString("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const fast = f?.book_by_hours === -1;
+  return (
+    <div className="flex flex-col gap-2 rounded-xl bg-sunken px-3 py-2.5 text-sm text-ink-2">
+      <p>
+        UCL hasn&apos;t opened this day for booking yet
+        {future ? (
+          <>
+            . It should open around <strong className="font-semibold text-ink">{when}</strong>
+          </>
+        ) : null}
+        .
+      </p>
+      {f && f.book_by_hours !== null && (
+        <p className={cx(fast && "font-medium text-accent-deep")}>
+          {fast ? "Rooms like this go fast, so book as soon as it opens." : `Once it opens: ${f.advice.toLowerCase()}.`}
+        </p>
+      )}
+      {future && (
+        <button
+          onClick={() => downloadReminder(poll, opens!)}
+          className="self-start rounded-full bg-surface px-3 py-1 text-xs font-medium text-ink-2 shadow-sm hover:text-ink"
+        >
+          Add a reminder to my calendar
+        </button>
+      )}
+    </div>
+  );
+}
+
+const icsStamp = (d: Date) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+
+/** A 15-minute calendar event at the moment booking opens, with an alert. */
+function downloadReminder(poll: Poll, at: Date) {
+  const end = new Date(at.getTime() + 15 * 60_000);
+  saveIcs(`book-${poll.id}`, [
+    "BEGIN:VEVENT",
+    `UID:${poll.id}-${icsStamp(at)}-open@findaroom`,
+    `DTSTAMP:${icsStamp(new Date())}`,
+    `DTSTART:${icsStamp(at)}`,
+    `DTEND:${icsStamp(end)}`,
+    `SUMMARY:${icsEscape(`Book a room: ${poll.title}`)}`,
+    `DESCRIPTION:${icsEscape(`UCL should now be taking bookings. Best times: ${location.href}`)}`,
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    "TRIGGER:PT0M",
+    `DESCRIPTION:${icsEscape("Book a room")}`,
+    "END:VALARM",
+    "END:VEVENT",
+  ]);
+}
+
+const icsEscape = (s: string) => s.replace(/[\\,;]/g, (c) => `\\${c}`).replace(/\n/g, "\\n");
+
+function saveIcs(name: string, event: string[]) {
+  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Find A Room//EN", ...event, "END:VCALENDAR"].join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
+  a.download = `${name.replace(/[^\w -]+/g, "").trim() || "event"}.ics`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 function BookedBanner({ poll, isAdmin, onUndo }: { poll: Poll; isAdmin: boolean; onUndo: () => void }) {
@@ -467,27 +544,16 @@ function BookedBanner({ poll, isAdmin, onUndo }: { poll: Poll; isAdmin: boolean;
 function downloadIcs(poll: Poll) {
   const b = poll.booking!;
   const stamp = (key: string) => key.replace(/[-:]/g, "") + "00";
-  const esc = (s: string) => s.replace(/[\\,;]/g, (c) => `\\${c}`).replace(/\n/g, "\\n");
-  const now = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
-  const ics = [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//Find A Room//EN",
+  saveIcs(poll.title || "meeting", [
     "BEGIN:VEVENT",
     `UID:${poll.id}-${stamp(b.start)}@findaroom`,
-    `DTSTAMP:${now}`,
+    `DTSTAMP:${icsStamp(new Date())}`,
     `DTSTART;TZID=Europe/London:${stamp(b.start)}`,
     `DTEND;TZID=Europe/London:${stamp(b.end)}`,
-    `SUMMARY:${esc(poll.title)}`,
-    `LOCATION:${esc(`${roomName(b.space.name, b.space.location_name)}, ${libraryName(b.space.location_name)}, UCL`)}`,
+    `SUMMARY:${icsEscape(poll.title)}`,
+    `LOCATION:${icsEscape(`${roomName(b.space.name, b.space.location_name)}, ${libraryName(b.space.location_name)}, UCL`)}`,
     "END:VEVENT",
-    "END:VCALENDAR",
-  ].join("\r\n");
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
-  a.download = `${poll.title.replace(/[^\w ]+/g, "").trim() || "meeting"}.ics`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  ]);
 }
 
 function SaveIndicator({ state }: { state: SaveState }) {

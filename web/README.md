@@ -15,8 +15,8 @@ npm run build      # production build
 |---|---|
 | `/` Find | Group size, length, day, time of day and library → every free block, grouped by day. Filters live in the URL, so a search can be shared. |
 | `/browse` Browse | One day's timeline for every room, per library, with a live "now" line. Click a free slot to book. |
-| `/insights` Insights | "Book at least X ahead" per library, an availability-vs-lead-time curve and a weekday × hour heatmap, each with a table view. |
+| `/insights` Insights | "Book at least X ahead" per library for the current part of UCL's year, an availability-vs-lead-time curve (with a bad-day band, by time of day and group size), a weekday × hour heatmap, cancellation and release times, and an accuracy check. Every chart has a table view. |
 | `/poll/new` Plan | Start a group poll: what it's for, group size, length, which days and hours, library. Opening it from Find carries your search over. |
-| `/poll/[id]` | The shared poll. Press and drag to paint your free times (saves as you go); "Everyone" shades the group's overlap; best times list rooms free then with Book links. The creator can mark the booked room, and everyone gets an "Add to calendar" file. |
+| `/poll/[id]` | The shared poll. Press and drag to paint your free times (saves as you go); "Everyone" shades the group's overlap; best times list rooms free then with Book links. The creator can mark the booked room, and everyone gets an "Add to calendar" file. For days UCL hasn't opened yet, a best time shows when booking should open, how fast rooms go, and a reminder to add to your calendar. |
 
 Design tokens (colours, radii, shadows) are in `src/app/globals.css`; API types are in `src/lib/api.ts`.

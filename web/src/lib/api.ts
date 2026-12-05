@@ -93,12 +93,43 @@ export interface Insight {
   book_by_hours: number | null;
   advice: string;
   by_band: Record<string, Band>;
+  /** Part of the academic year the advice is for (tomorrow's). */
+  period: string;
+  period_label: string;
+  /** History from that same period; 0 means the advice borrows from other periods. */
+  period_slots: number;
+  cancel_share: number | null;
+  release_days_ahead: number | null;
+  release_hour: number | null;
 }
 
 export interface CurvePoint {
   hours: number;
   free_share: number | null;
+  /** Pessimistic bound: free at least this often, with some confidence. */
+  free_low: number | null;
   sample: number;
+}
+
+export interface Accuracy {
+  weeks: number;
+  predictions: number | null;
+  brier: number | null;
+  baseline_brier: number | null;
+  skill: number | null;
+  calibration: { lo: number; hi: number; predicted: number; observed: number; n: number }[];
+  computed_on: string | null;
+}
+
+export interface Forecast {
+  date: string;
+  period: string;
+  period_label: string;
+  book_by_hours: number | null;
+  advice: string;
+  free_now: number | null;
+  /** When the day opens for booking, if it isn't open yet (UTC ISO). */
+  opens_at: string | null;
 }
 
 export interface HeatCell {

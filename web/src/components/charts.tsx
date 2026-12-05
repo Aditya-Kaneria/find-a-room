@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import type { CurvePoint, HeatCell } from "@/lib/api";
+import type { Accuracy, CurvePoint, HeatCell } from "@/lib/api";
 import { pct } from "@/lib/format";
 
 /* Sequential ramp for "how booked": one hue (the brand orange), light → dark,
@@ -48,6 +48,18 @@ export function AvailabilityCurve({ points, bookBy }: { points: CurvePoint[]; bo
     ? `${path}L${x(sortedDesc.at(-1)!.hours).toFixed(1)},${y(0)}L${x(sortedDesc[0].hours).toFixed(1)},${y(0)}Z`
     : "";
 
+  // Shaded band down to the pessimistic bound the advice is based on.
+  const lows = sortedDesc.filter((p) => p.free_low !== null);
+  const band = lows.length
+    ? lows.map((p, i) => `${i ? "L" : "M"}${x(p.hours).toFixed(1)},${y(p.free_share).toFixed(1)}`).join("") +
+      lows
+        .slice()
+        .reverse()
+        .map((p) => `L${x(p.hours).toFixed(1)},${y(p.free_low!).toFixed(1)}`)
+        .join("") +
+      "Z"
+    : "";
+
   const dayTicks = Array.from({ length: Math.floor(maxH / 24) + 1 }, (_, i) => i * 24);
   const active = hover === null ? null : known.find((p) => p.hours === hover) ?? null;
   const marker = bookBy !== null && bookBy >= 0 ? known.find((p) => p.hours === bookBy) : undefined;
@@ -92,13 +104,21 @@ export function AvailabilityCurve({ points, bookBy }: { points: CurvePoint[]; bo
             {h === 0 ? "Start" : `${h / 24}d`}
           </text>
         ))}
-        <path d={area} fill={LINE} opacity={0.1} />
+        <path d={area} fill={LINE} opacity={0.07} />
+        <path d={band} fill={LINE} opacity={0.16} />
         <path d={path} fill="none" stroke={LINE} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
         {marker && (
           <g>
             <line x1={x(marker.hours)} x2={x(marker.hours)} y1={y(marker.free_share)} y2={y(0)} stroke={LINE} strokeWidth={1} opacity={0.5} />
             <circle cx={x(marker.hours)} cy={y(marker.free_share)} r={5} fill={LINE} stroke="#fff" strokeWidth={2} />
-            <text x={x(marker.hours)} y={y(marker.free_share) - 12} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="#231b16">
+            <text
+              x={x(marker.hours)}
+              y={y(marker.free_share) - 12}
+              textAnchor={x(marker.hours) > W - 60 ? "end" : x(marker.hours) < pad.l + 40 ? "start" : "middle"}
+              fontSize={12.5}
+              fontWeight={600}
+              fill="#231b16"
+            >
               Book by here
             </text>
           </g>
@@ -119,8 +139,9 @@ export function AvailabilityCurve({ points, bookBy }: { points: CurvePoint[]; bo
           }}
         >
           <div className="text-sm font-semibold">{pct(active.free_share)} still free</div>
+          {active.free_low !== null && <div className="text-white/80">at least {pct(active.free_low)} on a bad day</div>}
           <div className="text-white/70">
-            {leadLabel(active.hours)} · {active.sample} slots
+            {leadLabel(active.hours)} · {active.sample.toLocaleString("en-GB")} slots
           </div>
         </div>
       )}
@@ -216,6 +237,7 @@ export function CurveTable({ points }: { points: CurvePoint[] }) {
         <tr>
           <th className="py-1.5 font-medium">Before start</th>
           <th className="py-1.5 text-right font-medium">Still free</th>
+          <th className="py-1.5 text-right font-medium">Bad day</th>
           <th className="py-1.5 text-right font-medium">Slots watched</th>
         </tr>
       </thead>
@@ -224,7 +246,8 @@ export function CurveTable({ points }: { points: CurvePoint[] }) {
           <tr key={p.hours} className="border-t border-line">
             <td className="py-1.5">{leadLabel(p.hours)}</td>
             <td className="py-1.5 text-right">{p.free_share === null ? "–" : pct(p.free_share)}</td>
-            <td className="py-1.5 text-right text-ink-3">{p.sample}</td>
+            <td className="py-1.5 text-right">{p.free_low === null ? "–" : pct(p.free_low)}</td>
+            <td className="py-1.5 text-right text-ink-3">{p.sample.toLocaleString("en-GB")}</td>
           </tr>
         ))}
       </tbody>
@@ -256,6 +279,55 @@ export function HeatTable({ cells }: { cells: HeatCell[] }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+/**
+ * Calibration: for forecasts that said "x% chance it's still free", how often
+ * it really was. Dots on the diagonal mean the forecasts can be taken at face value.
+ */
+export function CalibrationChart({ bins }: { bins: Accuracy["calibration"] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const S = 220;
+  const pad = 36; // left and bottom, for the axis labels
+  const gap = 18; // top and right, so the 100% labels fit
+  const pos = (v: number) => pad + v * (S - pad - gap);
+  const yPos = (v: number) => S - pad - v * (S - pad - gap);
+  const active = hover === null ? null : bins[hover];
+  const summary = bins.map((b) => `Forecast ${pct(b.predicted)}, actually ${pct(b.observed)}`).join("; ");
+  return (
+    <div className="relative mx-auto w-full max-w-64 self-center">
+      <svg viewBox={`0 0 ${S} ${S}`} className="w-full" role="img" aria-label={`Calibration: ${summary}`}>
+        {[0, 0.5, 1].map((v) => (
+          <g key={v}>
+            <line x1={pos(0)} x2={pos(1)} y1={yPos(v)} y2={yPos(v)} stroke={GRID} />
+            <text x={pos(0) - 6} y={yPos(v) + 4} textAnchor="end" fontSize={11} fill={INK_3}>
+              {v * 100}%
+            </text>
+            <text x={pos(v)} y={S - pad + 16} textAnchor="middle" fontSize={11} fill={INK_3}>
+              {v * 100}%
+            </text>
+          </g>
+        ))}
+        <line x1={pos(0)} y1={yPos(0)} x2={pos(1)} y2={yPos(1)} stroke={INK_3} strokeDasharray="3 4" />
+        {bins.map((b, i) => (
+          <g key={b.lo} onPointerEnter={() => setHover(i)} onPointerLeave={() => setHover(null)}>
+            <circle cx={pos(b.predicted)} cy={yPos(b.observed)} r={12} fill="transparent" />
+            <circle cx={pos(b.predicted)} cy={yPos(b.observed)} r={hover === i ? 6 : 4.5} fill={LINE} stroke="#fff" strokeWidth={2} />
+          </g>
+        ))}
+      </svg>
+      <div className="mt-1 flex justify-between text-[11px] text-ink-3">
+        <span>↑ Actually free</span>
+        <span>Forecast →</span>
+      </div>
+      {active && (
+        <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 rounded-xl bg-ink px-3 py-2 text-xs whitespace-nowrap text-white shadow-lift">
+          <div className="text-sm font-semibold">Said {pct(active.predicted)}, was {pct(active.observed)}</div>
+          <div className="text-white/70">{active.n.toLocaleString("en-GB")} forecasts</div>
+        </div>
+      )}
     </div>
   );
 }

@@ -156,6 +156,55 @@ runs = Table(
     Column("error", Text),
 )
 
+# --------------------------------------------------------------------------- forecast statistics
+#
+# Finished slots are rolled up into ``slot_stats``, one row per (local day, local
+# hour, category, capacity). For each lead time in STAT_LEADS it records how
+# many slots we were watching that far ahead (``w_<h>``) and how many of those
+# were still free then (``f_<h>``). That's everything the forecasts need, at a
+# fraction of the size of the raw slots, which are then deleted.
+
+STAT_LEADS = (0, 1, 2, 3, 4, 6, 8, 12, 18, 24, 30, 36, 48, 60, 72, 84, 96, 120, 144, 168, 240, 336)
+
+slot_stats = Table(
+    "slot_stats",
+    metadata,
+    Column("day", String(10), primary_key=True),  # local date, YYYY-MM-DD
+    Column("hour", SmallInteger, primary_key=True),  # local hour of the slot's start
+    Column("category_id", Integer, primary_key=True),
+    Column("capacity", SmallInteger, primary_key=True),
+    Column("location_id", Integer, nullable=False),
+    Column("is_seat", Boolean, nullable=False),
+    Column("slots", Integer, nullable=False),  # finished slots in this bucket
+    Column("booked", Integer, nullable=False),  # booked at some point before starting
+    Column("cancelled", Integer, nullable=False),  # booked, then free again at the start
+    *[Column(f"w_{h}", Integer, nullable=False, default=0) for h in STAT_LEADS],
+    *[Column(f"f_{h}", Integer, nullable=False, default=0) for h in STAT_LEADS],
+)
+Index("ix_slot_stats_location", slot_stats.c.location_id, slot_stats.c.day)
+
+# When new days open for booking: slots first seen (after collection began),
+# counted by how many days ahead and at what local hour they appeared.
+release_stats = Table(
+    "release_stats",
+    metadata,
+    Column("location_id", Integer, primary_key=True),
+    Column("is_seat", Boolean, primary_key=True),
+    Column("days_ahead", SmallInteger, primary_key=True),
+    Column("hour", SmallInteger, primary_key=True),
+    Column("slots", Integer, nullable=False),
+)
+
+# Small key-value store: the rollup watermark, the latest backtest results.
+meta = Table(
+    "meta",
+    metadata,
+    Column("key", String(64), primary_key=True),
+    Column("value", Text, nullable=False),
+    Column("updated_at", UTCDateTime, nullable=False),
+)
+
+
 # --------------------------------------------------------------------------- group polls
 #
 # When2Meet-style: no accounts. A poll is reached by its random id (the share

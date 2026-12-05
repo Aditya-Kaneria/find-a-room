@@ -13,6 +13,8 @@ Endpoints:
   GET /api/insights/curve         availability-vs-lead-time curve
   GET /api/insights/heatmap       how busy each weekday × hour is
   GET /api/insights/release       when new slots open
+  GET /api/insights/accuracy      how well forecasts predicted unseen weeks
+  GET /api/insights/forecast      advice for one date, time and group size
 
   POST   /api/polls                          create a group poll
   GET    /api/polls/{id}                     poll, answers, best times + rooms
@@ -38,7 +40,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from . import db, insights, polls, ratelimit
+from . import db, forecast, insights, polls, ratelimit
 from .collect import LONDON
 from .libcal import booking_url
 from .live import AvailabilityService, CategoryAvailability, SpaceInfo
@@ -138,18 +140,53 @@ class InsightOut(BaseModel):
     location_id: int
     location_name: str
     kind: str
-    slots: int
-    data_since: datetime | None
+    slots: int  # finished slots in the history
+    data_since: date | None
+    period: str  # the academic period the advice is for (today's)
+    period_label: str
+    period_slots: int  # history from that period; 0 means it's borrowed from other periods
     booked_share: float | None
     book_by_hours: int | None
     advice: str
     by_band: dict[str, BandOut]
+    cancel_share: float | None  # of booked slots, the share free again by the start
+    release_days_ahead: int | None
+    release_hour: int | None
 
 
 class CurvePointOut(BaseModel):
     hours: int
-    free_share: float | None
+    free_share: float | None  # estimated share still free this far ahead
+    free_low: float | None  # pessimistic bound, which the advice uses
     sample: int
+
+
+class CalibrationBin(BaseModel):
+    lo: float
+    hi: float
+    predicted: float
+    observed: float
+    n: int
+
+
+class AccuracyOut(BaseModel):
+    weeks: int  # past weeks predicted without seeing them
+    predictions: int | None = None
+    brier: float | None = None
+    baseline_brier: float | None = None
+    skill: float | None = None
+    calibration: list[CalibrationBin] = []
+    computed_on: str | None = None
+
+
+class ForecastOut(BaseModel):
+    date: date
+    period: str
+    period_label: str
+    book_by_hours: int | None
+    advice: str
+    free_now: float | None  # estimated chance a fitting room is still free if you book today
+    opens_at: datetime | None  # when UCL is expected to open this day for booking
 
 
 class HeatCellOut(BaseModel):
@@ -417,7 +454,7 @@ async def search(
     )
 
 
-# -- insights (computed from history; cached briefly since they change slowly)
+# -- insights (computed from the rolled-up history; cached briefly since they change slowly)
 
 _INSIGHT_TTL_S = 600
 _insight_cache: dict[tuple, tuple[float, object]] = {}
@@ -432,29 +469,81 @@ def _cached(key: tuple, compute):
     return value
 
 
+def _today() -> date:
+    return db.utcnow().astimezone(LONDON).date()
+
+
+def _model(kind: str) -> tuple[forecast.Model, dict[int, date]]:
+    """The fitted model for rooms or seats, and each library's first day of data."""
+
+    def compute():
+        with _engine().connect() as conn:
+            cells = forecast.load_cells(conn, kind)
+        first: dict[int, date] = {}
+        for c in cells:
+            if c.location_id not in first or c.day < first[c.location_id]:
+                first[c.location_id] = c.day
+        return forecast.Model(cells, _today() + timedelta(days=1)), first
+
+    return _cached(("model", kind), compute)
+
+
+def _curve_out(est: list[forecast.Estimate]) -> list[CurvePointOut]:
+    return [
+        CurvePointOut(
+            hours=e.hours,
+            free_share=e.free if e.known else None,
+            free_low=e.free_low if e.known else None,
+            sample=e.sample,
+        )
+        for e in est
+    ]
+
+
 @app.get("/api/insights", response_model=list[InsightOut])
 def insights_summary(kind: Literal["room", "seat"] = "room"):
     def compute():
         cat = _service().catalogue
         cat.refresh_if_stale()
-        now = db.utcnow()
+        model, first = _model(kind)
+        today = _today()
         out = []
         with _engine().connect() as conn:
             for lid, name in sorted(cat.locations.items(), key=lambda kv: kv[1]):
                 if not any(s.location_id == lid and s.kind == kind for s in cat.spaces.values()):
                     continue
-                s = insights.summarise(conn, now, lid, kind)
+                adv = forecast.advise(model, lid, today)
+                totals = model.sums(lid)
+                by_band = {}
+                for band in insights.BANDS:
+                    b = forecast.advise(model, lid, today, band=band)
+                    if not model.band_slots(lid, band):  # e.g. a library closed at night
+                        continue
+                    band_sums = model.levels[(lid, adv.period, band)]
+                    by_band[band] = BandOut(
+                        slots=band_sums.slots,
+                        booked_share=forecast.share(band_sums.booked, band_sums.slots),
+                        book_by_hours=b.book_by_hours,
+                        advice=b.advice,
+                    )
+                rel = forecast.release(conn, kind, [lid])
                 out.append(
                     InsightOut(
                         location_id=lid,
                         location_name=name,
                         kind=kind,
-                        slots=s.slots,
-                        data_since=s.data_since,
-                        booked_share=s.booked_share,
-                        book_by_hours=s.book_by_hours,
-                        advice=s.advice,
-                        by_band={k: BandOut(**v) for k, v in s.by_band.items()},
+                        slots=totals.slots,
+                        data_since=first.get(lid),
+                        period=adv.period,
+                        period_label=adv.period_label,
+                        period_slots=adv.period_slots,
+                        booked_share=forecast.share(totals.booked, totals.slots),
+                        book_by_hours=adv.book_by_hours,
+                        advice=adv.advice,
+                        by_band=by_band,
+                        cancel_share=forecast.share(totals.cancelled, totals.booked),
+                        release_days_ahead=rel["days_ahead"],
+                        release_hour=rel["hour"],
                     )
                 )
         return out
@@ -464,22 +553,14 @@ def insights_summary(kind: Literal["room", "seat"] = "room"):
 
 @app.get("/api/insights/curve", response_model=list[CurvePointOut])
 def insights_curve(
-    location_id: list[int] | None = Query(None),
-    category_id: list[int] | None = Query(None),
+    location_id: list[int] | None = Query(None, description="One library; omit for all"),
     kind: Literal["room", "seat"] = "room",
     band: Literal["morning", "afternoon", "evening", "night"] | None = None,
+    people: int | None = Query(None, ge=1, le=30),
 ):
-    def compute():
-        with _engine().connect() as conn:
-            obs = insights.load_observed(
-                conn, db.utcnow(), location_ids=location_id, category_ids=category_id, kind=kind
-            )
-        if band:
-            obs = [o for o in obs if insights.band_of(o.start_local.hour) == band]
-        return [CurvePointOut(**vars(p)) for p in insights.availability_curve(obs)]
-
-    key = ("curve", tuple(location_id or ()), tuple(category_id or ()), kind, band)
-    return _cached(key, compute)
+    model, _ = _model(kind)
+    lid = location_id[0] if location_id else None
+    return _curve_out(forecast.advise(model, lid, _today(), band=band, people=people).curve)
 
 
 @app.get("/api/insights/heatmap", response_model=list[HeatCellOut])
@@ -489,8 +570,7 @@ def insights_heatmap(
 ):
     def compute():
         with _engine().connect() as conn:
-            obs = insights.load_observed(conn, db.utcnow(), location_ids=location_id, kind=kind)
-        return [HeatCellOut(**c) for c in insights.heatmap(obs)]
+            return [HeatCellOut(**c) for c in forecast.heatmap(conn, kind, location_id)]
 
     return _cached(("heatmap", tuple(location_id or ()), kind), compute)
 
@@ -502,10 +582,59 @@ def insights_release(
 ):
     def compute():
         with _engine().connect() as conn:
-            obs = insights.load_observed(conn, db.utcnow(), location_ids=location_id, kind=kind)
-            return insights.release_pattern(conn, obs)
+            return forecast.release(conn, kind, location_id)
 
     return _cached(("release", tuple(location_id or ()), kind), compute)
+
+
+@app.get("/api/insights/accuracy", response_model=AccuracyOut)
+def insights_accuracy():
+    """How well the forecasts predicted past weeks they hadn't seen (refreshed daily)."""
+    with _engine().connect() as conn:
+        return AccuracyOut(**forecast.load_backtest(conn))
+
+
+def opens_at(day: date, rel: dict) -> datetime | None:
+    """When UCL usually opens ``day`` for booking, from the observed release pattern."""
+    if rel.get("days_ahead") is None or rel.get("hour") is None:
+        return None
+    opening_day = day - timedelta(days=rel["days_ahead"])
+    return datetime.combine(opening_day, time(rel["hour"]), LONDON)
+
+
+@app.get("/api/insights/forecast", response_model=ForecastOut)
+def insights_forecast(
+    day: date = Query(..., alias="date"),
+    start: str = Query("12:00", description="HH:MM, local"),
+    people: int = Query(1, ge=1, le=30),
+    location_id: list[int] | None = Query(None, description="One library; omit for all"),
+):
+    """Advice for one specific situation, e.g. a poll's best time on a day that isn't open yet."""
+    hhmm = _parse_hhmm(start, "start")
+    model, _ = _model("room")
+    lid = location_id[0] if location_id else None
+    adv = forecast.advise(model, lid, day, band=insights.band_of(hhmm.hour), people=people)
+    slot_start = datetime.combine(day, hhmm, LONDON)
+    lead = (slot_start - db.utcnow()).total_seconds() / 3600
+    free_now = None
+    if lead >= 0:
+        known = [e for e in adv.curve if e.known and e.hours <= lead]
+        free_now = known[-1].free if known else None
+    rel = _cached(("release", tuple(location_id or ()), "room"), lambda: _release_for(location_id))
+    return ForecastOut(
+        date=day,
+        period=adv.period,
+        period_label=adv.period_label,
+        book_by_hours=adv.book_by_hours,
+        advice=adv.advice,
+        free_now=free_now,
+        opens_at=opens_at(day, rel),
+    )
+
+
+def _release_for(location_id: list[int] | None) -> dict:
+    with _engine().connect() as conn:
+        return forecast.release(conn, "room", location_id)
 
 
 # --------------------------------------------------------------------------- group polls
