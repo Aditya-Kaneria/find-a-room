@@ -34,7 +34,7 @@ export function Segmented<T extends string | number>({
             className={cx(
               "rounded-full font-medium whitespace-nowrap transition-all",
               size === "sm" ? "px-3 py-1 text-[13px]" : "px-4 py-1.5 text-sm",
-              on ? "bg-surface text-accent-deep shadow-[0_1px_3px_rgb(60_36_20/0.12)]" : "text-ink-2 hover:text-ink",
+              on ? "bg-surface text-accent-deep shadow-[0_1px_3px_rgb(var(--shadow-tint)/0.12)]" : "text-ink-2 hover:text-ink",
             )}
           >
             {o.label}
@@ -61,7 +61,7 @@ export function Stepper({
   unit: (n: number) => string;
 }) {
   const btn =
-    "grid size-8 place-items-center rounded-full bg-surface text-lg leading-none text-ink-2 shadow-[0_1px_3px_rgb(60_36_20/0.12)] transition hover:text-accent-deep disabled:opacity-35 disabled:hover:text-ink-2";
+    "grid size-8 place-items-center rounded-full bg-surface text-lg leading-none text-ink-2 shadow-[0_1px_3px_rgb(var(--shadow-tint)/0.12)] transition hover:text-accent-deep disabled:opacity-35 disabled:hover:text-ink-2";
   return (
     <div className="inline-flex items-center gap-1 rounded-full bg-sunken p-1" role="group" aria-label={label}>
       <button className={btn} onClick={() => onChange(Math.max(min, value - 1))} disabled={value <= min} aria-label={`Fewer ${label}`}>
@@ -107,7 +107,7 @@ export function Select<T extends string | number>({
           const match = options.find((o) => String(o.value) === raw);
           if (match) onChange(match.value);
         }}
-        className="appearance-none rounded-full bg-sunken py-2 pr-9 pl-4 text-sm font-medium text-ink outline-none hover:bg-[#f5eee6]"
+        className="appearance-none rounded-full bg-sunken py-2 pr-9 pl-4 text-sm font-medium text-ink outline-none hover:bg-select-hover"
       >
         {options.map((o) => (
           <option key={String(o.value)} value={String(o.value)}>
@@ -185,7 +185,7 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 export function ErrorNote({ error }: { error: Error & { status?: number } }) {
   const tooMany = error.status === 429;
   return (
-    <div role="alert" className="card border border-[#f6c9bd] bg-accent-tint px-5 py-4 text-sm text-accent-deep">
+    <div role="alert" className="card border border-alert-line bg-accent-tint px-5 py-4 text-sm text-accent-deep">
       {tooMany ? (
         "You're going a bit fast. Wait a minute, then try again."
       ) : (

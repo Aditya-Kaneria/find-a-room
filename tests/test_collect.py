@@ -132,3 +132,17 @@ def test_empty_grid_is_treated_as_failure_not_closure(engine):
 def test_local_to_utc_handles_bst():
     assert collect.local_to_utc("2026-07-01 10:00:00") == datetime(2026, 7, 1, 9, 0, tzinfo=UTC)
     assert collect.local_to_utc("2026-12-01 10:00:00") == datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+
+
+def test_old_database_gets_new_columns(tmp_path):
+    """A database made before polls.closed_at existed is upgraded in place."""
+    from sqlalchemy import create_engine, inspect, text
+
+    url = f"sqlite:///{tmp_path / 'old.db'}"
+    old = create_engine(url)
+    with old.begin() as conn:
+        conn.execute(text("CREATE TABLE polls (id VARCHAR(16) PRIMARY KEY, title VARCHAR(80))"))
+    old.dispose()
+    engine = db.get_engine(url)
+    assert "closed_at" in {c["name"] for c in inspect(engine).get_columns("polls")}
+    db.get_engine(url)  # and running again is a no-op

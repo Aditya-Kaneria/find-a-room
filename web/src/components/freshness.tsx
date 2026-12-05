@@ -17,8 +17,8 @@ export function Freshness({ data }: { data: F | undefined }) {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
       <span className="inline-flex items-center gap-1.5">
         <span className={`relative flex size-2 ${live ? "" : "opacity-60"}`}>
-          {live && <span className="absolute inline-flex size-full animate-ping rounded-full bg-[#3fb27f] opacity-50" />}
-          <span className={`relative inline-flex size-2 rounded-full ${live ? "bg-[#3fb27f]" : "bg-ink-3"}`} />
+          {live && <span className="absolute inline-flex size-full animate-ping rounded-full bg-live opacity-50" />}
+          <span className={`relative inline-flex size-2 rounded-full ${live ? "bg-live" : "bg-ink-3"}`} />
         </span>
         {live ? "Live from UCL" : "Saved data"} · checked {ago(data.as_of, now)}
       </span>

@@ -36,7 +36,7 @@ export function NavLinks() {
 /** The nav with no item highlighted: the static fallback while the path is unknown. */
 export function NavLinksFor({ path }: { path: string | null }) {
   return (
-    <nav className="flex items-center gap-1 rounded-full bg-surface/70 p-1 shadow-[0_1px_2px_rgb(60_36_20/0.05)] backdrop-blur">
+    <nav className="flex items-center gap-1 rounded-full bg-surface/70 p-1 shadow-[0_1px_2px_rgb(var(--shadow-tint)/0.05)] backdrop-blur">
       {LINKS.map((l) => {
         const on =
           path !== null &&
@@ -48,7 +48,7 @@ export function NavLinksFor({ path }: { path: string | null }) {
             aria-current={on ? "page" : undefined}
             className={cx(
               "rounded-full px-3 py-1.5 text-sm font-medium transition sm:px-4",
-              on ? "bg-ink text-white" : "text-ink-2 hover:text-ink",
+              on ? "bg-inverse text-on-inverse" : "text-ink-2 hover:text-ink",
             )}
           >
             {l.label}

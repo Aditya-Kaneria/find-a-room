@@ -15,6 +15,21 @@ export interface Space {
   category_id: number;
   category_name: string;
   url: string;
+  features: number[];
+}
+
+export interface Feature {
+  id: number;
+  name: string; // LibCal's full name
+  label: string; // short, for chips
+  rooms: number;
+  seats: number;
+}
+
+/** Feature id -> short label, for badges on cards. */
+export function useFeatureLabels(): Record<number, string> {
+  const { data } = useApi<Feature[]>("/features");
+  return Object.fromEntries((data ?? []).map((f) => [f.id, f.label]));
 }
 
 export interface Slot {
@@ -224,6 +239,7 @@ export interface Poll extends Freshness {
   rooms_free: Record<string, number>;
   booking: { space: Space; start: string; end: string; booking_url: string } | null;
   expires_on: string; // YYYY-MM-DD: the poll and its answers are deleted after this day
+  closed: boolean; // the creator stopped new answers
 }
 
 export interface PollInput {
@@ -237,9 +253,9 @@ export interface PollInput {
   location_ids: number[];
 }
 
-/** POST/PUT/DELETE with JSON; throws ApiError with the API's message. */
+/** POST/PUT/PATCH/DELETE with JSON; throws ApiError with the API's message. */
 export async function send<T = void>(
-  method: "POST" | "PUT" | "DELETE",
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
   headers: Record<string, string> = {},

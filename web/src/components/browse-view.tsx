@@ -4,6 +4,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type Availability, type Location, type SpaceDay, useApi } from "@/lib/api";
 import { addDays, dayLabel, daysBetween, isoDay, libraryName, minuteOfDay, roomName, time } from "@/lib/format";
+import { useRememberedFilters } from "@/lib/prefs";
+import { FeatureFilter, parseFeatures } from "./feature-filter";
 import { Freshness } from "./freshness";
 import { EmptyState, ErrorNote, Field, PeopleIcon, Pill, Segmented, Select, cx } from "./ui";
 
@@ -40,6 +42,7 @@ function useNowMinute() {
 
 export function BrowseView() {
   const [params, set] = useQuery();
+  const ready = useRememberedFilters("browse", params, set, ["kind", "size", "library", "features"]);
   const now = useNowMinute();
   const today = isoDay(new Date(now));
 
@@ -47,11 +50,12 @@ export function BrowseView() {
   const kind = params.get("kind") === "seat" ? "seat" : "room";
   const size = SIZES.includes(Number(params.get("size"))) ? Number(params.get("size")) : 0;
   const library = Number(params.get("library")) || 0;
+  const features = parseFeatures(params.get("features"));
 
   const { data: locations } = useApi<Location[]>("/locations");
   const { data, error, isLoading } = useApi<Availability>(
-    "/availability",
-    { date: day, kind, min_capacity: kind === "room" ? size : 0, location_id: library || null },
+    ready ? "/availability" : null,
+    { date: day, kind, min_capacity: kind === "room" ? size : 0, location_id: library || null, feature: features.length ? features : null },
     120_000,
   );
 
@@ -74,7 +78,7 @@ export function BrowseView() {
           <Segmented
             label="Space type"
             value={kind}
-            onChange={(v) => set({ kind: v === "room" ? null : v, size: null, library: null })}
+            onChange={(v) => set({ kind: v === "room" ? null : v, size: null, library: null, features: null })}
             options={[
               { value: "room", label: "Group rooms" },
               { value: "seat", label: "Single seats" },
@@ -94,6 +98,9 @@ export function BrowseView() {
             options={[{ value: 0, label: "All libraries" }, ...libs.map((l) => ({ value: l.id, label: libraryName(l.name) }))]}
           />
         </Field>
+        <Field label="Must have">
+          <FeatureFilter kind={kind} value={features} onChange={(ids) => set({ features: ids.length ? ids.join(",") : null })} />
+        </Field>
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -103,7 +110,7 @@ export function BrowseView() {
 
       {error ? (
         <ErrorNote error={error} />
-      ) : isLoading && !data ? (
+      ) : (isLoading || !ready) && !data ? (
         <TimelineSkeleton />
       ) : groups.length === 0 ? (
         <EmptyState title="Nothing bookable that day">Try another day, or fewer filters.</EmptyState>

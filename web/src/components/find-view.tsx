@@ -5,7 +5,9 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 import { type Location, type SearchResult, useApi } from "@/lib/api";
 import { addDays, dayLabel, daysBetween, isoDay, libraryName, longDay } from "@/lib/format";
+import { useRememberedFilters } from "@/lib/prefs";
 import { BlockCard, BlockCardSkeleton } from "./block-card";
+import { FeatureFilter, parseFeatures } from "./feature-filter";
 import { Freshness } from "./freshness";
 import { EmptyState, ErrorNote, Field, PeopleIcon, Segmented, Select, Stepper } from "./ui";
 
@@ -44,6 +46,7 @@ function useQueryState() {
 
 export function FindView() {
   const [params, set] = useQueryState();
+  const ready = useRememberedFilters("find", params, set, ["people", "minutes", "time", "library", "sort", "features"]);
   const today = isoDay(new Date());
 
   const people = clamp(Number(params.get("people")) || 4, 1, 20);
@@ -51,12 +54,13 @@ export function FindView() {
   const day = params.get("day") ?? "any";
   const timeKey = (params.get("time") as TimeKey) in TIMES ? (params.get("time") as TimeKey) : "any";
   const library = Number(params.get("library")) || 0;
+  const features = parseFeatures(params.get("features"));
   const sort = (["soonest", "longest", "fit"].includes(params.get("sort") ?? "") ? params.get("sort") : "soonest") as SortKey;
 
   const { data: locations } = useApi<Location[]>("/locations");
   const t = TIMES[timeKey];
   const { data, error, isLoading, isValidating } = useApi<SearchResult>(
-    "/search",
+    ready ? "/search" : null,
     {
       people,
       minutes,
@@ -65,6 +69,7 @@ export function FindView() {
       earliest: t.earliest,
       latest: t.latest,
       location_id: library || null,
+      feature: features.length ? features : null,
       limit: 1000,
     },
     120_000,
@@ -123,6 +128,9 @@ export function FindView() {
                 options={[{ value: 0, label: "All libraries" }, ...roomLocations.map((l) => ({ value: l.id, label: libraryName(l.name) }))]}
               />
             </Field>
+            <Field label="Must have">
+              <FeatureFilter kind="room" value={features} onChange={(ids) => set({ features: ids.length ? ids.join(",") : null })} />
+            </Field>
         </div>
         {isValidating && <div className="absolute inset-x-0 bottom-0 h-0.5 animate-pulse bg-brand" aria-hidden />}
       </section>
@@ -134,7 +142,7 @@ export function FindView() {
         <section className="flex flex-col gap-4" aria-live="polite">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              {isLoading && !data ? (
+              {(isLoading || !ready) && !data ? (
                 <div className="skeleton h-9 w-72" />
               ) : (
                 <h2 className="text-3xl font-semibold tracking-tight">
@@ -155,7 +163,7 @@ export function FindView() {
             <div className="flex flex-wrap items-center gap-3">
             <Link
               href={`/poll/new?${new URLSearchParams({ people: String(people), minutes: String(minutes), ...(day !== "any" ? { day } : {}), ...(timeKey !== "any" ? { time: timeKey } : {}), ...(library ? { library: String(library) } : {}) })}`}
-              className="inline-flex items-center gap-2 rounded-full bg-ink px-4 py-2 text-sm font-semibold text-white transition hover:bg-black"
+              className="inline-flex items-center gap-2 rounded-full bg-inverse px-4 py-2 text-sm font-semibold text-on-inverse transition hover:opacity-90"
             >
               <PeopleIcon /> Plan with your group
             </Link>
@@ -175,7 +183,7 @@ export function FindView() {
             </div>
           </div>
 
-          {isLoading && !data ? (
+          {(isLoading || !ready) && !data ? (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {Array.from({ length: 6 }, (_, i) => (
                 <BlockCardSkeleton key={i} />
@@ -186,7 +194,9 @@ export function FindView() {
               {people > biggest && biggest > 0 ? (
                 <>The biggest bookable room holds {biggest}. Try splitting the group.</>
               ) : (
-                <>Try a shorter meeting, another day, or any time of day. Rooms often free up when people cancel.</>
+                <>
+                  Try a shorter meeting, another day, or any time of day{features.length ? ", or fewer must-haves" : ""}. Rooms often free up when people cancel.
+                </>
               )}
             </EmptyState>
           ) : (

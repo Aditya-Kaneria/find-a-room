@@ -6,9 +6,11 @@ import { pct } from "@/lib/format";
 
 /* Sequential ramp for "how booked": one hue (the brand orange), light → dark,
    lightness strictly decreasing so order reads without hue. */
-export const RAMP = ["#fff1e8", "#ffd9c4", "#ffbb96", "#fa9263", "#f2622e", "#cf4a1c", "#a23914"];
-const INK_3 = "#988b80";
-const GRID = "#ece2d7";
+// CSS variables (globals.css), so the dark theme can re-step them.
+export const RAMP = [0, 1, 2, 3, 4, 5, 6].map((i) => `var(--ramp-${i})`);
+const INK_3 = "var(--color-ink-3)";
+const GRID = "var(--color-line)";
+const RING = "var(--color-surface)"; // gap around markers
 const LINE = "#f2622e";
 
 export function rampColor(share: number) {
@@ -110,14 +112,14 @@ export function AvailabilityCurve({ points, bookBy }: { points: CurvePoint[]; bo
         {marker && (
           <g>
             <line x1={x(marker.hours)} x2={x(marker.hours)} y1={y(marker.free_share)} y2={y(0)} stroke={LINE} strokeWidth={1} opacity={0.5} />
-            <circle cx={x(marker.hours)} cy={y(marker.free_share)} r={5} fill={LINE} stroke="#fff" strokeWidth={2} />
+            <circle cx={x(marker.hours)} cy={y(marker.free_share)} r={5} fill={LINE} stroke={RING} strokeWidth={2} />
             <text
               x={x(marker.hours)}
               y={y(marker.free_share) - 12}
               textAnchor={x(marker.hours) > W - 60 ? "end" : x(marker.hours) < pad.l + 40 ? "start" : "middle"}
               fontSize={12.5}
               fontWeight={600}
-              fill="#231b16"
+              fill="var(--color-ink)"
             >
               Book by here
             </text>
@@ -126,21 +128,21 @@ export function AvailabilityCurve({ points, bookBy }: { points: CurvePoint[]; bo
         {active && (
           <g pointerEvents="none">
             <line x1={x(active.hours)} x2={x(active.hours)} y1={pad.t} y2={y(0)} stroke={INK_3} strokeWidth={1} />
-            <circle cx={x(active.hours)} cy={y(active.free_share)} r={4.5} fill={LINE} stroke="#fff" strokeWidth={2} />
+            <circle cx={x(active.hours)} cy={y(active.free_share)} r={4.5} fill={LINE} stroke={RING} strokeWidth={2} />
           </g>
         )}
       </svg>
       {active && (
         <div
-          className="pointer-events-none absolute top-2 rounded-xl bg-ink px-3 py-2 text-xs text-white shadow-lift"
+          className="pointer-events-none absolute top-2 rounded-xl bg-inverse px-3 py-2 text-xs text-on-inverse shadow-lift"
           style={{
             left: `${(x(active.hours) / W) * 100}%`,
             transform: `translateX(${x(active.hours) > W * 0.7 ? "-105%" : "8px"})`,
           }}
         >
           <div className="text-sm font-semibold">{pct(active.free_share)} still free</div>
-          {active.free_low !== null && <div className="text-white/80">at least {pct(active.free_low)} on a bad day</div>}
-          <div className="text-white/70">
+          {active.free_low !== null && <div className="text-on-inverse/80">at least {pct(active.free_low)} on a bad day</div>}
+          <div className="text-on-inverse/70">
             {leadLabel(active.hours)} · {active.sample.toLocaleString("en-GB")} slots
           </div>
         </div>
@@ -189,7 +191,7 @@ export function BusyHeatmap({ cells }: { cells: HeatCell[] }) {
                     onPointerLeave={() => setHover(null)}
                     onFocus={() => setHover(c)}
                     onBlur={() => setHover(null)}
-                    className={`h-6 rounded-[4px] transition hover:scale-110 hover:shadow-[0_0_0_2px_#fff,0_0_0_3px_#231b16] focus-visible:scale-110 ${known ? "" : "border border-dashed border-line-strong"}`}
+                    className={`h-6 rounded-[4px] transition hover:scale-110 hover:shadow-[0_0_0_2px_var(--color-surface),0_0_0_3px_var(--color-ink)] focus-visible:scale-110 ${known ? "" : "border border-dashed border-line-strong"}`}
                     style={known ? { background: rampColor(c.booked_share!) } : undefined}
                   />
                 );
@@ -314,7 +316,7 @@ export function CalibrationChart({ bins }: { bins: Accuracy["calibration"] }) {
         {bins.map((b, i) => (
           <g key={b.lo} onPointerEnter={() => setHover(i)} onPointerLeave={() => setHover(null)}>
             <circle cx={pos(b.predicted)} cy={yPos(b.observed)} r={12} fill="transparent" />
-            <circle cx={pos(b.predicted)} cy={yPos(b.observed)} r={hover === i ? 6 : 4.5} fill={LINE} stroke="#fff" strokeWidth={2} />
+            <circle cx={pos(b.predicted)} cy={yPos(b.observed)} r={hover === i ? 6 : 4.5} fill={LINE} stroke={RING} strokeWidth={2} />
           </g>
         ))}
       </svg>
@@ -323,9 +325,9 @@ export function CalibrationChart({ bins }: { bins: Accuracy["calibration"] }) {
         <span>Forecast →</span>
       </div>
       {active && (
-        <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 rounded-xl bg-ink px-3 py-2 text-xs whitespace-nowrap text-white shadow-lift">
+        <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 rounded-xl bg-inverse px-3 py-2 text-xs whitespace-nowrap text-on-inverse shadow-lift">
           <div className="text-sm font-semibold">Said {pct(active.predicted)}, was {pct(active.observed)}</div>
-          <div className="text-white/70">{active.n.toLocaleString("en-GB")} forecasts</div>
+          <div className="text-on-inverse/70">{active.n.toLocaleString("en-GB")} forecasts</div>
         </div>
       )}
     </div>

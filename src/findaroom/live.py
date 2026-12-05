@@ -55,6 +55,7 @@ class SpaceInfo:
     category_id: int
     category_name: str
     url: str
+    features: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,7 @@ class Catalogue:
         self.spaces: dict[int, SpaceInfo] = {}
         self.locations: dict[int, str] = {}
         self.categories: dict[int, tuple[int, str, bool]] = {}  # id -> (location, name, is_seat)
+        self.features: dict[int, str] = {}  # feature id -> LibCal's name
 
     def refresh_if_stale(self) -> None:
         if time.monotonic() - self.loaded_at < CATALOGUE_TTL.total_seconds() and self.spaces:
@@ -90,6 +92,7 @@ class Catalogue:
             pages = collect.load_pages(conn)
             self.locations = {r.id: r.name for r in conn.execute(select(db.locations))}
             rows = conn.execute(select(db.spaces).where(db.spaces.c.active)).all()
+            self.features = {r.id: r.name for r in conn.execute(select(db.features))}
         self.pages = {p.category.id: p for p in pages}
         self.categories = {
             p.category.id: (p.category.location_id, p.category.name, p.category.is_seat_booking)
@@ -112,6 +115,7 @@ class Catalogue:
                 category_id=r.category_id,
                 category_name=cat_name,
                 url=r.url,
+                features=tuple(int(x) for x in r.filter_ids.split(",") if x),
             )
         self.loaded_at = time.monotonic()
 

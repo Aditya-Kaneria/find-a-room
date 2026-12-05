@@ -12,6 +12,10 @@ PAGE = """
 </select>
 <script>
 var springyPage = { locationId: 692, groupId: 5421, itemId: -1, isSeatBooking: 0, seatId: 0 };
+var other = {
+            searchFilters: {"302":{"id":302,"icon":"fa-plug","name":"Laptop\\/Device Charging Available"},"780":{"id":780,"icon":"fa-pencil-square-o","name":"Whiteboard"}},
+            filterIds: [],
+};
 var resources = [];
 resources.push({
     id: 'eid_18415',
@@ -45,6 +49,7 @@ def test_parse_category_page():
     assert space.grouping == "Group Study"
     assert space.filter_ids == (302, 689)
     assert space.url.endswith("/space/18415")
+    assert page.features == {302: "Laptop/Device Charging Available", 780: "Whiteboard"}
 
 
 def test_parse_seat_page_uses_seat_id():

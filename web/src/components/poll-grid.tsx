@@ -47,6 +47,30 @@ function Row({ time, children }: { time: string; children: React.ReactNode }) {
 }
 
 /**
+ * One tab stop for a whole grid of cells; arrow keys move between them
+ * (a "roving tabindex"), so keyboard users don't tab through hundreds of slots.
+ */
+function useRovingGrid({ days, times }: Common) {
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const tabKey = focusKey ?? `${days[0]}T${times[0]}`;
+  function arrow(e: React.KeyboardEvent, key: string): boolean {
+    const step = ({ ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] } as Record<string, number[]>)[e.key];
+    if (!step) return false;
+    e.preventDefault();
+    const di = days.indexOf(key.slice(0, 10)) + step[0];
+    const ti = times.indexOf(key.slice(11)) + step[1];
+    if (di >= 0 && ti >= 0 && di < days.length && ti < times.length) {
+      const next = `${days[di]}T${times[ti]}`;
+      setFocusKey(next);
+      root.current?.querySelector<HTMLElement>(`[data-key="${next}"]`)?.focus();
+    }
+    return true;
+  }
+  return { root, tabKey, setFocusKey, arrow };
+}
+
+/**
  * Your availability: press and drag to paint a rectangle. Starting on an empty
  * cell adds, starting on a selected one removes, like When2Meet. Selecting the
  * whole rectangle from the anchor (rather than each cell the pointer crosses)
@@ -56,6 +80,7 @@ export function PaintGrid({ selected, onChange, ...common }: Common & { selected
   // The ref drives event handling; the state mirrors it for rendering.
   const drag = useRef<{ adding: boolean; base: Set<string>; anchor: string; set: Set<string> } | null>(null);
   const [dragSet, setDragSet] = useState<Set<string> | null>(null);
+  const { root, tabKey, setFocusKey, arrow } = useRovingGrid(common);
 
   useEffect(() => {
     const end = () => {
@@ -94,7 +119,10 @@ export function PaintGrid({ selected, onChange, ...common }: Common & { selected
 
   return (
     <div
+      ref={root}
       className="touch-none select-none"
+      role="group"
+      aria-label="Your free times. Arrow keys move, Space or Enter marks a slot."
       onPointerMove={(e) => {
         if (!drag.current) return;
         const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
@@ -117,7 +145,10 @@ export function PaintGrid({ selected, onChange, ...common }: Common & { selected
                 drag.current = { adding: !selected.has(key), base: selected, anchor: key, set: selected };
                 paintTo(key);
               }}
+              tabIndex={key === tabKey ? 0 : -1}
+              onFocus={() => setFocusKey(key)}
               onKeyDown={(e) => {
+                if (arrow(e, key)) return;
                 if (e.key === " " || e.key === "Enter") {
                   e.preventDefault();
                   const next = new Set(selected);
@@ -130,7 +161,7 @@ export function PaintGrid({ selected, onChange, ...common }: Common & { selected
               className={cx(
                 "h-[18px] rounded-[4px] transition-colors",
                 on ? "bg-brand" : noRoom ? "hatch" : "bg-sunken hover:bg-accent-soft",
-                key.endsWith(":00") && !on && "shadow-[inset_0_1px_0_#ece2d7]",
+                key.endsWith(":00") && !on && "shadow-[inset_0_1px_0_var(--color-line)]",
               )}
             />
           );
@@ -151,9 +182,10 @@ export function GroupGrid({
   const counts = new Map<string, number>();
   for (const a of answers) for (const k of a.available) counts.set(k, (counts.get(k) ?? 0) + 1);
   const highlighted = new Set(answers.find((a) => a.name === highlight)?.available ?? []);
+  const { root, tabKey, setFocusKey, arrow } = useRovingGrid(common);
 
   return (
-    <div onPointerLeave={() => onHover(null)}>
+    <div ref={root} role="group" aria-label="Everyone's free times. Arrow keys move between slots." onPointerLeave={() => onHover(null)}>
       <Frame {...common}>
         {(key) => {
           const n = counts.get(key) ?? 0;
@@ -163,16 +195,22 @@ export function GroupGrid({
             <button
               key={key}
               type="button"
+              data-key={key}
               aria-label={`${key.replace("T", " ")}: ${n} of ${total} free`}
+              tabIndex={key === tabKey ? 0 : -1}
+              onKeyDown={(e) => arrow(e, key)}
               onPointerEnter={() => onHover(key)}
-              onFocus={() => onHover(key)}
+              onFocus={() => {
+                setFocusKey(key);
+                onHover(key);
+              }}
               className={cx(
                 "relative h-[18px] rounded-[4px] transition",
                 n === 0 && (common.roomsFree[key] === 0 ? "hatch" : "bg-sunken"),
                 highlight && !highlighted.has(key) && "opacity-25",
-                "hover:shadow-[0_0_0_2px_#fff,0_0_0_3px_#231b16]",
+                "hover:shadow-[0_0_0_2px_var(--color-surface),0_0_0_3px_var(--color-ink)]",
               )}
-              style={n ? { background: all ? "#a23914" : RAMP[Math.min(RAMP.length - 2, Math.max(1, Math.round(share * (RAMP.length - 2))))] } : undefined}
+              style={n ? { background: all ? RAMP[6] : RAMP[Math.min(RAMP.length - 2, Math.max(1, Math.round(share * (RAMP.length - 2))))] } : undefined}
             >
               {all && <span className="absolute inset-0 m-auto size-1.5 rounded-full bg-white/90" aria-hidden />}
             </button>

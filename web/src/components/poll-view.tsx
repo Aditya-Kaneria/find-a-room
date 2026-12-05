@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { type Forecast, type MyAnswer, type Poll, type PollOption, pollStore, send, useApi } from "@/lib/api";
 import { dayLabel, duration, isoDay, libraryName, roomName, shortDay } from "@/lib/format";
 import { RAMP } from "./charts";
+import { ManagePoll } from "./poll-manage";
 import { GroupGrid, PaintGrid } from "./poll-grid";
 import { BookButton, EmptyState, PeopleIcon, Pill, Segmented, cx } from "./ui";
 
@@ -27,6 +28,11 @@ export function PollView() {
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
   const loaded = useRef(false);
+
+  // Keep the tab title in step after the creator renames the poll.
+  useEffect(() => {
+    if (poll?.title) document.title = `${poll.title} · Find A Room`;
+  }, [poll?.title]);
 
   // Tokens live in localStorage, so read them after mount.
   useEffect(() => {
@@ -139,6 +145,11 @@ export function PollView() {
   return (
     <div className="flex flex-col gap-6">
       <Header poll={poll} />
+      {poll.closed && (
+        <p role="status" className="rounded-2xl bg-sun px-5 py-3 text-sm font-medium text-sun-ink">
+          This poll is closed. {admin ? "Reopen it under Manage poll to take more answers." : "The organiser isn't taking new answers."}
+        </p>
+      )}
       {poll.booking && <BookedBanner poll={poll} isAdmin={!!admin} onUndo={() => markBooked(null)} />}
 
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -161,9 +172,13 @@ export function PollView() {
           {tab === "mine" ? (
             <>
               <p className="text-sm text-ink-2">
-                {mine ? "Drag to change when you're free. Changes save automatically." : "Press and drag over the times you're free."}
+                {poll.closed
+                  ? "Answers are locked while the poll is closed."
+                  : mine
+                    ? "Drag to change when you're free. Changes save automatically."
+                    : "Press and drag over the times you're free."}
               </p>
-              <PaintGrid {...common} selected={selected} onChange={changeSelection} />
+              <PaintGrid {...common} selected={selected} onChange={poll.closed ? () => {} : changeSelection} />
               <div className="flex flex-wrap items-center gap-4 text-xs text-ink-3">
                 <span className="flex items-center gap-1.5">
                   <span className="size-3 rounded-[3px] bg-brand" /> You&apos;re free
@@ -172,7 +187,7 @@ export function PollView() {
                   <span className="hatch size-3 rounded-[3px]" /> No room free right now
                 </span>
               </div>
-              {!mine && (
+              {!mine && !poll.closed && (
                 <form onSubmit={submitFirst} className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
                   <input
                     value={name}
@@ -229,6 +244,8 @@ export function PollView() {
             )}
           </section>
 
+          {admin && <ManagePoll poll={poll} admin={admin} onChanged={() => mutate()} />}
+
           <section className="card flex flex-col gap-3 p-5" aria-label="Who's answered">
             <h2 className="font-semibold">
               Answered <span className="font-normal text-ink-3">· {poll.answers.length}</span>
@@ -252,7 +269,7 @@ export function PollView() {
                         {a.name}
                         {own && <span className="text-xs opacity-70">(you)</span>}
                         {(own || admin) && (
-                          <button onClick={() => removeAnswer(a.id)} aria-label={`Remove ${a.name}'s answer`} className="grid size-5 place-items-center rounded-full text-xs opacity-60 hover:bg-white hover:opacity-100">
+                          <button onClick={() => removeAnswer(a.id)} aria-label={`Remove ${a.name}'s answer`} className="grid size-5 place-items-center rounded-full text-xs opacity-60 hover:bg-surface hover:opacity-100">
                             ✕
                           </button>
                         )}
@@ -295,7 +312,7 @@ export function PollView() {
           {RAMP.slice(1, -1).map((c) => (
             <span key={c} className="h-2.5 w-5" style={{ background: c }} />
           ))}
-          <span className="h-2.5 w-5 bg-[#a23914]" />
+          <span className="h-2.5 w-5" style={{ background: RAMP[6] }} />
         </span>
         <span>everyone ({total})</span>
       </div>
@@ -314,10 +331,19 @@ function Header({ poll }: { poll: Poll }) {
   const canShare = typeof navigator !== "undefined" && "share" in navigator;
   const range = poll.date_from === poll.date_to ? shortDay(poll.date_from) : `${shortDay(poll.date_from)} – ${shortDay(poll.date_to)}`;
 
+  const [copiedMsg, setCopiedMsg] = useState(false);
+  const message = `When are you free for "${poll.title}" (${range})? Mark your times here, it takes 20 seconds and there's no sign-up: ${url}`;
+
   async function copy() {
     await navigator.clipboard.writeText(url);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
+  }
+
+  async function copyMessage() {
+    await navigator.clipboard.writeText(message);
+    setCopiedMsg(true);
+    setTimeout(() => setCopiedMsg(false), 1800);
   }
 
   return (
@@ -341,14 +367,25 @@ function Header({ poll }: { poll: Poll }) {
           value={url}
           onFocus={(e) => e.currentTarget.select()}
           aria-label="Poll link"
-          className="min-w-0 flex-1 rounded-full bg-sunken px-4 py-2.5 text-sm text-ink-2 outline-none sm:max-w-md"
+          className="w-full min-w-0 rounded-full bg-sunken px-4 py-2.5 text-sm text-ink-2 outline-none sm:w-auto sm:max-w-md sm:flex-1"
         />
-        <button onClick={copy} className="rounded-full bg-ink px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-black">
+        <button onClick={copy} className="rounded-full bg-inverse px-4 py-2.5 text-sm font-semibold text-on-inverse transition hover:opacity-90">
           {copied ? "Copied ✓" : "Copy link"}
         </button>
+        <button onClick={copyMessage} className="rounded-full bg-sunken px-4 py-2.5 text-sm font-semibold text-ink-2 hover:text-ink" title={message}>
+          {copiedMsg ? "Copied ✓" : "Copy message"}
+        </button>
+        <a
+          href={`https://wa.me/?text=${encodeURIComponent(message)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center gap-1.5 rounded-full bg-whatsapp px-4 py-2.5 text-sm font-semibold text-whatsapp-ink hover:brightness-95"
+        >
+          <WhatsAppIcon /> WhatsApp
+        </a>
         {canShare && (
           <button
-            onClick={() => navigator.share({ title: poll.title, text: `When are you free for "${poll.title}"?`, url }).catch(() => {})}
+            onClick={() => navigator.share({ title: poll.title, text: message.replace(`: ${url}`, ""), url }).catch(() => {})}
             className="rounded-full bg-sunken px-4 py-2.5 text-sm font-semibold text-ink-2 hover:text-ink"
           >
             Share…
@@ -526,7 +563,7 @@ function BookedBanner({ poll, isAdmin, onUndo }: { poll: Poll; isAdmin: boolean;
       <div className="flex items-center gap-2">
         <button
           onClick={() => downloadIcs(poll)}
-          className="rounded-full bg-surface px-4 py-2 text-sm font-semibold text-ink shadow-[0_1px_3px_rgb(60_36_20/0.12)] hover:shadow-lift"
+          className="rounded-full bg-surface px-4 py-2 text-sm font-semibold text-ink shadow-[0_1px_3px_rgb(var(--shadow-tint)/0.12)] hover:shadow-lift"
         >
           Add to calendar
         </button>
@@ -554,6 +591,14 @@ function downloadIcs(poll: Poll) {
     `LOCATION:${icsEscape(`${roomName(b.space.name, b.space.location_name)}, ${libraryName(b.space.location_name)}, UCL`)}`,
     "END:VEVENT",
   ]);
+}
+
+function WhatsAppIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-4" fill="currentColor" aria-hidden>
+      <path d="M12 2a10 10 0 00-8.6 15.1L2 22l5-1.3A10 10 0 1012 2zm0 18.2a8.2 8.2 0 01-4.2-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1112 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8s-.4-.1-.6.1-.7.8-.8 1-.3.2-.5.1a6.7 6.7 0 01-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 00-.7.3 3 3 0 00-.9 2.2 5.2 5.2 0 001.1 2.7 11.8 11.8 0 004.5 4c1.7.7 2.3.8 3.2.6a2.7 2.7 0 001.8-1.2 2.2 2.2 0 00.1-1.2c0-.1-.2-.2-.4-.3z" />
+    </svg>
+  );
 }
 
 function SaveIndicator({ state }: { state: SaveState }) {

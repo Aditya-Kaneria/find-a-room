@@ -107,6 +107,14 @@ spaces = Table(
     Column("last_seen_at", UTCDateTime, nullable=False),  # last discovery that listed it
 )
 
+# Room features LibCal lets you filter by; spaces.filter_ids refers to these.
+features = Table(
+    "features",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", Text, nullable=False),
+)
+
 slots = Table(
     "slots",
     metadata,
@@ -232,6 +240,7 @@ polls = Table(
     Column("booked_space_id", Integer, ForeignKey("spaces.id")),
     Column("booked_start", String(16)),
     Column("booked_end", String(16)),
+    Column("closed_at", UTCDateTime),  # the creator stopped new answers
 )
 
 poll_responses = Table(
@@ -288,7 +297,23 @@ def get_engine(url: str | None = None) -> Engine:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     engine = create_engine(url, pool_pre_ping=True)
     metadata.create_all(engine)
+    _add_missing_columns(engine)
     return engine
+
+
+# Columns added after a table first shipped. create_all() makes new tables but
+# never alters existing ones, so add these by hand (both dialects accept this).
+_ADDED_COLUMNS = [("polls", "closed_at", "TIMESTAMP WITH TIME ZONE")]
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    from sqlalchemy import inspect, text
+
+    insp = inspect(engine)
+    for table, column, sql_type in _ADDED_COLUMNS:
+        if column not in {c["name"] for c in insp.get_columns(table)}:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
 
 
 def utcnow() -> datetime:

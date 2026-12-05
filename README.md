@@ -27,6 +27,7 @@ Each run (`findaroom collect`):
 | Table | What it holds |
 |---|---|
 | `locations`, `categories`, `spaces` | What exists |
+| `features` | Room features LibCal filters by (whiteboard, wheelchair accessible, …); `spaces.filter_ids` refers to them |
 | `slots` | One row per space × 30-minute slot: first seen, current status, `booked_at` and `free_until` (the booking happened between these two times) |
 | `slot_changes` | Every transition (free→booked, booked→free cancellations, →gone) with its time window |
 | `runs` | Every collector run, so gaps in the data are visible |
@@ -74,7 +75,8 @@ uv run findaroom serve          # http://127.0.0.1:8000/docs for interactive doc
 |---|---|
 | `GET /api/search?people=5&minutes=120&earliest=09:00&latest=19:00` | Every free block that fits the group, across all libraries and every bookable day, each with a booking deep link |
 | `GET /api/availability?date=2026-12-07&location_id=692` | One day's slot grid per space |
-| `GET /api/locations`, `GET /api/spaces` | What exists (filter by `location_id`, `kind=room\|seat\|any`, `min_capacity`) |
+| `GET /api/locations`, `GET /api/spaces` | What exists (filter by `location_id`, `kind=room\|seat\|any`, `min_capacity`, `feature`) |
+| `GET /api/features` | Room features with short labels and how many rooms and seats have each. `search`, `availability` and `spaces` take `feature=780&feature=302` (must have all) |
 | `GET /api/insights` | Per library, for tomorrow's part of the year: "Book at least 2 days ahead", split by time of day, plus cancellation rate and release time |
 | `GET /api/insights/curve?location_id=&band=&people=` | Estimated share still free *h* hours ahead, with its pessimistic bound and sample size |
 | `GET /api/insights/forecast?date=&start=&people=` | Advice for one specific day and time, and when that day opens for booking |
@@ -87,6 +89,9 @@ uv run findaroom serve          # http://127.0.0.1:8000/docs for interactive doc
 | `POST /api/polls/{id}/responses` | Add your name and free slots; returns an edit token |
 | `PUT`/`DELETE /api/polls/{id}/responses/{rid}` | Change or remove an answer (`X-Edit-Token`, or `X-Admin-Token` to remove) |
 | `PUT /api/polls/{id}/booking` | The creator marks which room they booked (`X-Admin-Token`) |
+| `PATCH /api/polls/{id}` | The creator changes settings, or closes/reopens the poll (`X-Admin-Token`). Answers outside new dates or hours are hidden, not deleted |
+| `DELETE /api/polls/{id}` | The creator deletes the poll and its answers now (`X-Admin-Token`) |
+| `GET /api/polls/{id}/preview` | Title, dates and answer count only, for link previews (no live lookups) |
 
 **Live, but polite.** Search and availability fetch LibCal directly, so results are current.
 Each category's fetch is cached for 3 minutes **in the database**, shared by every API instance
@@ -115,6 +120,10 @@ can span up to 14 days; best times count only days UCL has opened for booking as
 free", and say so for days that aren't open yet. Polls and their answers are **deleted 30
 days after their last day** (the collector's run does the housekeeping), and the poll page
 says when.
+
+**Schema changes.** `create_all()` adds new tables but never alters existing ones, so columns
+added later are listed in `db._ADDED_COLUMNS` and added on startup if missing (currently
+`polls.closed_at`). Add any future column there too.
 
 ## Running it locally
 

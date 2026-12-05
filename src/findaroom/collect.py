@@ -59,6 +59,14 @@ def last_discovery(conn: Connection) -> datetime | None:
 def save_discovery(conn: Connection, pages: list[CategoryPage], now: datetime) -> None:
     loc_names = {loc.id: loc.name for p in pages for loc in p.location_options}
 
+    names = {fid: name for p in pages for fid, name in p.features.items()}
+    known = {r.id for r in conn.execute(select(db.features.c.id))}
+    for fid, name in sorted(names.items()):
+        if fid in known:
+            conn.execute(db.features.update().where(db.features.c.id == fid).values(name=name))
+        else:
+            conn.execute(db.features.insert().values(id=fid, name=name))
+
     existing_locs = {r.id for r in conn.execute(select(db.locations.c.id))}
     for lid in sorted({p.category.location_id for p in pages}):
         row = {"id": lid, "name": loc_names.get(lid, f"Location {lid}")}

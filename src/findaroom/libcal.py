@@ -76,6 +76,7 @@ class CategoryPage:
     spaces: list[Space]
     location_options: list[Location]
     category_options: list[tuple[int, str]]
+    features: dict[int, str] = field(default_factory=dict)  # LibCal filter id -> name
 
 
 # --------------------------------------------------------------------------- parsing
@@ -119,6 +120,23 @@ def _clean(text: str) -> str:
     return " ".join(_html.unescape(text).split())
 
 
+_FILTERS_RE = re.compile(r"searchFilters:\s*(\{.*?\}),\s*$", re.MULTILINE)
+
+
+def _features(html: str) -> dict[int, str]:
+    """Room features ("Whiteboard", "Wheelchair Accessible", ...) named on the page."""
+    m = _FILTERS_RE.search(html)
+    if not m:
+        return {}
+    try:
+        raw = json.loads(m.group(1))
+    except ValueError:
+        return {}
+    return {
+        int(k): _clean(v.get("name", "")) for k, v in raw.items() if isinstance(v, dict) and v.get("name")
+    }
+
+
 def _page_var(html: str, name: str) -> int | None:
     m = re.search(rf"\b{name}:\s*(-?\d+)", html)
     return int(m.group(1)) if m else None
@@ -158,6 +176,7 @@ def parse_category_page(html: str) -> CategoryPage:
         spaces=spaces,
         location_options=locations,
         category_options=categories,
+        features=_features(html),
     )
 
 

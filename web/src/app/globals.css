@@ -15,10 +15,14 @@
 
   --color-ink: #231b16;
   --color-ink-2: #5f544b;
-  --color-ink-3: #988b80;
+  --color-ink-3: #72645a; /* 5:1 on the page, so small print passes WCAG AA */
+
+  /* Solid "opposite" surfaces: the active nav pill, dark buttons, tooltips. */
+  --color-inverse: #231b16;
+  --color-on-inverse: #ffffff;
 
   --color-accent: #f2622e;
-  --color-accent-deep: #d94b1c;
+  --color-accent-deep: #b8401a; /* accent as text: 4.9:1 on the page */
   --color-coral: #ec3f55;
   --color-accent-soft: #ffeadf;
   --color-accent-tint: #fff5ef;
@@ -30,9 +34,79 @@
   --color-free-soft: #ffd8c4;
   --color-busy: #ece2d7;
 
+  --color-live: #3fb27f;
+  --color-whatsapp: #e7f8ee;
+  --color-whatsapp-ink: #0f6b3a;
+  --color-alert-line: #f6c9bd;
+  --color-select-hover: #f5eee6;
+
   --radius-card: 1.5rem;
   --shadow-card: 0 1px 2px rgb(60 36 20 / 0.04), 0 8px 24px -12px rgb(60 36 20 / 0.12);
   --shadow-lift: 0 2px 4px rgb(60 36 20 / 0.06), 0 16px 32px -12px rgb(60 36 20 / 0.18);
+}
+
+/* Sequential ramp for "how booked" / "how many free": light → dark on the
+   light theme. The dark theme has its own steps (dark → bright), so low values
+   sit quietly on the dark surface instead of glaring. */
+:root {
+  --ramp-0: #fff1e8;
+  --ramp-1: #ffd9c4;
+  --ramp-2: #ffbb96;
+  --ramp-3: #fa9263;
+  --ramp-4: #f2622e;
+  --ramp-5: #cf4a1c;
+  --ramp-6: #a23914;
+  --glow-1: #ffe3d3;
+  --glow-2: #ffe0e4;
+  --skeleton-a: #f1e8de;
+  --skeleton-b: #f8f2eb;
+  --shadow-tint: 60 36 20;
+  --hatch-stripe: rgb(255 255 255 / 0.55);
+  color-scheme: light;
+}
+
+/* Dark theme, following the device setting. Same warm hues, re-stepped. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-page: #16110e;
+    --color-surface: #211a16;
+    --color-sunken: #2a221d;
+    --color-line: #3a2f28;
+    --color-line-strong: #4b3e35;
+    --color-ink: #f7efe8;
+    --color-ink-2: #d2c4b8;
+    --color-ink-3: #a99a8d;
+    --color-inverse: #f7efe8;
+    --color-on-inverse: #211a16;
+    --color-accent-deep: #ff9467;
+    --color-accent-soft: #4a2416;
+    --color-accent-tint: #2c1b13;
+    --color-sun: #4a3d10;
+    --color-sun-ink: #f5d978;
+    --color-free-soft: #6a301a;
+    --color-busy: #3a2f28;
+    --color-live: #4cc58f;
+    --color-whatsapp: #173b27;
+    --color-whatsapp-ink: #8be0b0;
+    --color-alert-line: #6a3020;
+    --color-select-hover: #332a24;
+    --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -12px rgb(0 0 0 / 0.5);
+    --shadow-lift: 0 2px 4px rgb(0 0 0 / 0.35), 0 16px 32px -12px rgb(0 0 0 / 0.6);
+    --ramp-0: #33251d;
+    --ramp-1: #4f2c1d;
+    --ramp-2: #74361d;
+    --ramp-3: #9e421f;
+    --ramp-4: #d0532a;
+    --ramp-5: #f2733f;
+    --ramp-6: #ffa375;
+    --glow-1: #3a1e12;
+    --glow-2: #3a1720;
+    --skeleton-a: #2a221d;
+    --skeleton-b: #332a24;
+    --shadow-tint: 0 0 0;
+    --hatch-stripe: rgb(255 255 255 / 0.07);
+  }
 }
 
 @layer base {
@@ -80,7 +154,7 @@
   background-image: repeating-linear-gradient(
     -45deg,
     transparent 0 4px,
-    rgb(255 255 255 / 0.55) 4px 6px
+    var(--hatch-stripe) 4px 6px
   );
 }
 
@@ -95,7 +169,7 @@
 
 @utility skeleton {
   border-radius: 0.75rem;
-  background: linear-gradient(90deg, #f1e8de 25%, #f8f2eb 50%, #f1e8de 75%);
+  background: linear-gradient(90deg, var(--skeleton-a) 25%, var(--skeleton-b) 50%, var(--skeleton-a) 75%);
   background-size: 200% 100%;
   animation: shimmer 1.6s ease-in-out infinite;
 }
@@ -121,5 +195,34 @@
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Long-form text (How it works). */
+@utility prose-warm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  color: var(--color-ink-2);
+  line-height: 1.65;
+  & ul {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding-left: 1.2rem;
+    list-style: disc;
+  }
+  & li::marker {
+    color: var(--color-accent);
+  }
+  & strong {
+    color: var(--color-ink);
+    font-weight: 600;
+  }
+  & a {
+    color: var(--color-accent-deep);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 }

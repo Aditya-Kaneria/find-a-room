@@ -11,7 +11,7 @@ export default function ErrorPage({ reset }: { error: Error & { digest?: string 
         <button onClick={reset} className="rounded-full bg-brand px-5 py-2.5 font-semibold text-white shadow-[0_8px_20px_-8px_rgb(236_63_85/0.7)]">
           Try again
         </button>
-        <Link href="/" className="rounded-full bg-surface px-5 py-2.5 font-semibold shadow-[0_1px_2px_rgb(60_36_20/0.08)]">
+        <Link href="/" className="rounded-full bg-surface px-5 py-2.5 font-semibold shadow-[0_1px_2px_rgb(var(--shadow-tint)/0.08)]">
           Go home
         </Link>
       </div>

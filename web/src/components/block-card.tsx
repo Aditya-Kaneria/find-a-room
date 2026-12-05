@@ -1,6 +1,6 @@
 "use client";
 
-import type { Block } from "@/lib/api";
+import { type Block, useFeatureLabels } from "@/lib/api";
 import { duration, libraryName, minuteOfDay, roomName, time } from "@/lib/format";
 import { BookButton, PeopleIcon, Pill } from "./ui";
 
@@ -28,6 +28,8 @@ function DayTrack({ start, end }: { start: string; end: string }) {
 export function BlockCard({ block, people, delay = 0 }: { block: Block; people: number; delay?: number }) {
   const { space } = block;
   const roomy = space.capacity >= people + 4;
+  const labels = useFeatureLabels();
+  const features = (space.features ?? []).map((f) => labels[f]).filter(Boolean);
   return (
     <article
       className="card rise group flex flex-col gap-4 p-5 transition-shadow hover:shadow-lift"
@@ -57,6 +59,7 @@ export function BlockCard({ block, people, delay = 0 }: { block: Block; people: 
         <h3 className="line-clamp-2 leading-snug font-semibold" title={space.name}>
           {roomName(space.name, space.location_name)}
         </h3>
+        {features.length > 0 && <p className="-mt-2 text-xs text-ink-3">{features.join(" · ")}</p>}
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2">
             <p className="truncate text-sm text-ink-2">{libraryName(space.location_name)}</p>

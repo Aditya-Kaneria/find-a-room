@@ -43,6 +43,8 @@ WRITE_LIMITS: dict[str, tuple[Limit, ...]] = {
     "answer_edit": (Limit(600, timedelta(hours=1)),),
     "answer_delete": (Limit(60, timedelta(hours=1)),),
     "booking": (Limit(60, timedelta(hours=1)),),
+    "poll_edit": (Limit(60, timedelta(hours=1)),),
+    "poll_delete": (Limit(20, timedelta(hours=1)),),
 }
 
 READ_LIMIT = Limit(90, timedelta(minutes=1))

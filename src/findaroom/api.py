@@ -7,6 +7,7 @@ Endpoints:
   GET /api/health                 collector freshness
   GET /api/locations              libraries with their categories
   GET /api/spaces                 rooms and seats, filterable
+  GET /api/features               room features to filter by (whiteboard, screen, ...)
   GET /api/availability           one day's slots per space (live)
   GET /api/search                 free blocks for a group, across days (live)
   GET /api/insights               "book at least X ahead" per library
@@ -18,6 +19,9 @@ Endpoints:
 
   POST   /api/polls                          create a group poll
   GET    /api/polls/{id}                     poll, answers, best times + rooms
+  GET    /api/polls/{id}/preview             title and dates only, for link previews
+  PATCH  /api/polls/{id}                     edit settings, close or reopen (X-Admin-Token)
+  DELETE /api/polls/{id}                     delete the poll now (X-Admin-Token)
   POST   /api/polls/{id}/responses           add your availability
   PUT    /api/polls/{id}/responses/{rid}     edit it (X-Edit-Token)
   DELETE /api/polls/{id}/responses/{rid}     remove it (X-Edit-Token or X-Admin-Token)
@@ -61,6 +65,15 @@ class SpaceOut(BaseModel):
     category_id: int
     category_name: str
     url: str
+    features: list[int] = []
+
+
+class FeatureOut(BaseModel):
+    id: int
+    name: str  # LibCal's full name
+    label: str  # short, for filter chips
+    rooms: int
+    seats: int
 
 
 class SlotOut(BaseModel):
@@ -220,7 +233,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(","),
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -259,6 +272,40 @@ def _space_out(s: SpaceInfo) -> SpaceOut:
         category_id=s.category_id,
         category_name=s.category_name,
         url=s.url,
+        features=list(s.features),
+    )
+
+
+# Short labels for LibCal's long filter names. Unknown ones fall back to the name
+# without its bracketed note.
+FEATURE_LABELS = {
+    301: "Wheelchair accessible",
+    302: "Charging",
+    689: "Quiet",
+    690: "Social",
+    692: "Enclosed pod",
+    694: "Monitor",
+    724: "Soundproof",
+    729: "Adjustable desk",
+    780: "Whiteboard",
+}
+# Until the next discovery stores names, use the ones last seen on LibCal.
+KNOWN_FEATURES = {
+    301: "Wheelchair Accessible",
+    302: "Laptop/Device Charging Available",
+    689: "Quiet Study Seat/Space",
+    690: "Social Study Seat/Space",
+    692: "Enclosed Study Room/Pod (unlockable door; quiet - not soundproofed)",
+    694: "Laptop Docking Station with Monitor (USB-C)",
+    724: "Soundproof Space",
+    729: "Height Adjustable Desk",
+    780: "Whiteboard",
+}
+
+
+def feature_label(fid: int, name: str) -> str:
+    return (
+        FEATURE_LABELS.get(fid) or name.split(" (")[0].removesuffix(" Seat/Space").strip() or f"Feature {fid}"
     )
 
 
@@ -267,17 +314,22 @@ def _local(t: datetime) -> datetime:
 
 
 def _matching_spaces(
-    location_id: list[int] | None, kind: Kind, min_capacity: int = 0
+    location_id: list[int] | None, kind: Kind, min_capacity: int = 0, feature: list[int] | None = None
 ) -> dict[int, SpaceInfo]:
     cat = _service().catalogue
     cat.refresh_if_stale()
+    need = set(feature or ())
     return {
         s.id: s
         for s in cat.spaces.values()
         if (not location_id or s.location_id in location_id)
         and (kind == "any" or s.kind == kind)
         and (s.kind == "seat" or s.capacity >= min_capacity)
+        and need <= set(s.features)
     }
+
+
+FEATURE_QUERY = Query(None, description="Only spaces with every one of these features (see /api/features)")
 
 
 def _freshness(results: list[CategoryAvailability]) -> dict:
@@ -365,9 +417,26 @@ def spaces(
     location_id: list[int] | None = Query(None),
     kind: Kind = "room",
     min_capacity: int = Query(0, ge=0),
+    feature: list[int] | None = FEATURE_QUERY,
 ):
-    found = _matching_spaces(location_id, kind, min_capacity)
+    found = _matching_spaces(location_id, kind, min_capacity, feature)
     return [_space_out(s) for s in sorted(found.values(), key=lambda s: (s.location_name, s.name))]
+
+
+@app.get("/api/features", response_model=list[FeatureOut])
+def features():
+    cat = _service().catalogue
+    cat.refresh_if_stale()
+    counts: dict[int, list[int]] = {}
+    for s in cat.spaces.values():
+        for f in s.features:
+            c = counts.setdefault(f, [0, 0])
+            c[0 if s.kind == "room" else 1] += 1
+    out = []
+    for fid, (rooms, seats) in counts.items():
+        name = cat.features.get(fid) or KNOWN_FEATURES.get(fid) or f"Feature {fid}"
+        out.append(FeatureOut(id=fid, name=name, label=feature_label(fid, name), rooms=rooms, seats=seats))
+    return sorted(out, key=lambda f: -(f.rooms + f.seats))
 
 
 @app.get("/api/availability", response_model=AvailabilityOut, dependencies=[Depends(limit_reads)])
@@ -376,9 +445,10 @@ async def availability(
     location_id: list[int] | None = Query(None),
     kind: Kind = "room",
     min_capacity: int = Query(0, ge=0),
+    feature: list[int] | None = FEATURE_QUERY,
 ):
     day = day or db.utcnow().astimezone(LONDON).date()
-    found = _matching_spaces(location_id, kind, min_capacity)
+    found = _matching_spaces(location_id, kind, min_capacity, feature)
     results, slots = await _fetch(found)
     rows = []
     for sid, space in found.items():
@@ -409,6 +479,7 @@ async def search(
     latest: str | None = Query(None, description="HH:MM, local"),
     location_id: list[int] | None = Query(None),
     kind: Kind = "room",
+    feature: list[int] | None = FEATURE_QUERY,
     limit: int = Query(200, ge=1, le=1000),
 ):
     now = db.utcnow()
@@ -421,7 +492,7 @@ async def search(
     if lo and hi and hi <= lo:
         raise HTTPException(422, "latest must be after earliest")
 
-    found = _matching_spaces(location_id, kind, people)
+    found = _matching_spaces(location_id, kind, people, feature)
     results, slots = await _fetch(found)
     blocks = find_blocks(
         found,
@@ -718,6 +789,34 @@ class PollOut(Freshness):
     rooms_free: dict[str, int]  # slot key -> fitting rooms free (bookable days only)
     booking: BookingOut | None
     expires_on: str  # the poll and its answers are deleted after this day
+    closed: bool  # the creator stopped new answers
+
+
+class PollPreview(BaseModel):
+    """Just enough for a link preview; no live room lookups."""
+
+    id: str
+    title: str
+    people: int
+    minutes: int
+    date_from: str
+    date_to: str
+    answers: int
+    closed: bool
+
+
+class PollEdit(BaseModel):
+    """Any subset of the settings; omitted fields stay as they are."""
+
+    title: str | None = Field(None, min_length=1, max_length=80)
+    people: int | None = Field(None, ge=1, le=30)
+    minutes: int | None = Field(None, ge=30, le=8 * 60, multiple_of=30)
+    date_from: str | None = None
+    date_to: str | None = None
+    earliest: str | None = None
+    latest: str | None = None
+    location_ids: list[int] | None = Field(None, max_length=50)
+    closed: bool | None = None
 
 
 def _poll_row(conn, poll_id: str):
@@ -729,6 +828,16 @@ def _poll_row(conn, poll_id: str):
             f"(polls are deleted {polls.RETENTION_DAYS} days after their last day).",
         )
     return row
+
+
+def _require_admin(p, token: str | None) -> None:
+    if not polls.token_matches(token, p.admin_token_hash):
+        raise HTTPException(403, "Only the poll's creator can do that")
+
+
+def _require_open(p) -> None:
+    if p.closed_at is not None:
+        raise HTTPException(409, "This poll is closed, so answers can't be added or changed")
 
 
 def _clean_name(name: str) -> str:
@@ -847,8 +956,74 @@ async def get_poll(poll_id: str):
         rooms_free=polls.rooms_free_by_slot(grid, free, bookable_until),
         booking=booking,
         expires_on=polls.expires_on(p.date_to),
+        closed=p.closed_at is not None,
         **fresh,
     )
+
+
+@app.get("/api/polls/{poll_id}/preview", response_model=PollPreview, dependencies=[Depends(limit_reads)])
+def poll_preview(poll_id: str):
+    with _engine().connect() as conn:
+        p = _poll_row(conn, poll_id)
+        n = conn.execute(
+            select(func.count()).select_from(db.poll_responses).where(db.poll_responses.c.poll_id == poll_id)
+        ).scalar()
+    return PollPreview(
+        id=p.id,
+        title=p.title,
+        people=p.people,
+        minutes=p.minutes,
+        date_from=p.date_from,
+        date_to=p.date_to,
+        answers=n,
+        closed=p.closed_at is not None,
+    )
+
+
+@app.patch("/api/polls/{poll_id}", status_code=204, dependencies=[limit_writes("poll_edit")])
+def edit_poll(poll_id: str, body: PollEdit, x_admin_token: str | None = Header(None)):
+    """Change settings, or close/reopen. Answers outside a new date or time range are kept
+    but ignored, so widening the range again brings them back."""
+    with _engine().begin() as conn:
+        p = _poll_row(conn, poll_id)
+        _require_admin(p, x_admin_token)
+        given = body.model_dump(exclude_unset=True)
+        values: dict = {}
+        if "closed" in given and body.closed is not None:
+            values["closed_at"] = (p.closed_at or db.utcnow()) if body.closed else None
+        settings = {k: v for k, v in given.items() if k != "closed" and v is not None}
+        if settings:
+            merged = {c: getattr(p, c) for c in ("date_from", "date_to", "earliest", "latest", "minutes")}
+            merged.update({k: v for k, v in settings.items() if k in merged})
+            err = polls.validate_settings(
+                merged["date_from"],
+                merged["date_to"],
+                merged["earliest"],
+                merged["latest"],
+                merged["minutes"],
+            )
+            if err:
+                raise HTTPException(422, err)
+            for k, v in settings.items():
+                if k == "title":
+                    values["title"] = " ".join(v.split())
+                elif k == "location_ids":
+                    values["location_ids"] = ",".join(map(str, v))
+                else:
+                    values[k] = v
+        if values:
+            conn.execute(db.polls.update().where(db.polls.c.id == poll_id).values(**values))
+    return Response(status_code=204)
+
+
+@app.delete("/api/polls/{poll_id}", status_code=204, dependencies=[limit_writes("poll_delete")])
+def delete_poll(poll_id: str, x_admin_token: str | None = Header(None)):
+    with _engine().begin() as conn:
+        p = _poll_row(conn, poll_id)
+        _require_admin(p, x_admin_token)
+        conn.execute(db.poll_responses.delete().where(db.poll_responses.c.poll_id == poll_id))
+        conn.execute(db.polls.delete().where(db.polls.c.id == poll_id))
+    return Response(status_code=204)
 
 
 def _valid_keys(p, available: list[str]) -> str:
@@ -868,6 +1043,7 @@ def add_answer(poll_id: str, body: AnswerIn):
     now = db.utcnow()
     with _engine().begin() as conn:
         p = _poll_row(conn, poll_id)
+        _require_open(p)
         existing = (
             conn.execute(select(db.poll_responses.c.name).where(db.poll_responses.c.poll_id == poll_id))
             .scalars()
@@ -913,6 +1089,7 @@ def edit_answer(poll_id: str, rid: int, body: AnswerIn, x_edit_token: str | None
     name = _clean_name(body.name)
     with _engine().begin() as conn:
         p = _poll_row(conn, poll_id)
+        _require_open(p)
         row = _answer_row(conn, poll_id, rid)
         if not polls.token_matches(x_edit_token, row.edit_token_hash):
             raise HTTPException(403, "You can only edit your own answer")
@@ -961,8 +1138,7 @@ def delete_answer(
 def set_booking(poll_id: str, body: BookingIn, x_admin_token: str | None = Header(None)):
     with _engine().begin() as conn:
         p = _poll_row(conn, poll_id)
-        if not polls.token_matches(x_admin_token, p.admin_token_hash):
-            raise HTTPException(403, "Only the poll's creator can do that")
+        _require_admin(p, x_admin_token)
         if body.space_id is None:
             values = {"booked_space_id": None, "booked_start": None, "booked_end": None}
         else:

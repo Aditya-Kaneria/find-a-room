@@ -82,6 +82,7 @@ export function PollCreate() {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           maxLength={80}
+          aria-label="What's it for"
           placeholder="Group meeting"
           className="w-full max-w-md rounded-2xl bg-sunken px-4 py-2.5 text-base outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-accent/40"
         />
