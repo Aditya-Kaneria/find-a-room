@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5 # a hung run can't burn the free minutes
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v10
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2 # Astral publishes exact tags only, no moving "v10"
         with:
           enable-cache: true
       - name: Install

@@ -2,6 +2,7 @@
 name = "findaroom"
 version = "0.1.0"
 description = "Find A Room: find and forecast UCL bookable study spaces"
+license = "MIT"
 readme = "README.md"
 authors = [
     { name = "Aditya Kaneria", email = "293000388+Aditya-Kaneria@users.noreply.github.com" }

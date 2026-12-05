@@ -1,83 +1,166 @@
 # Find A Room
 
-Find, plan and forecast UCL bookable study spaces. *(Working title. Unofficial, not affiliated with UCL.)*
+**Find a free UCL study room for your group, know how far ahead to book it, and agree on a time
+with everyone, in one place.**
 
-UCL's booking site ([library-calendars.ucl.ac.uk](https://library-calendars.ucl.ac.uk/r)) runs on
-Springshare LibCal. Find A Room reads the same public, no-login availability data its pages use.
-It never logs in or books anything; booking happens on UCL's own site through deep links.
+[**Live site →**](https://find-a-room-api.vercel.app) · [How it works](https://find-a-room-api.vercel.app/about) · [Deploy your own](docs/DEPLOY.md)
 
-## Status
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/find-dark.png">
+  <img alt="Find: every free room that fits a group of five for two hours, grouped by day, each with a Book link" src="docs/screenshots/find.png">
+</picture>
 
-- [x] **Collector:** records every bookable space's availability every 30 minutes
-- [x] **API** (FastAPI): live availability, group search, forecasts
-- [x] **Web app** (Next.js): Find, Browse, Insights
-- [x] **Group polls** (When2Meet-style): share a link, everyone paints their free times, see the best slots with rooms free
+*Unofficial, not affiliated with UCL. It reads the same public availability data UCL's booking
+pages use, never logs in, and never books anything: booking happens on UCL's own site.*
 
-## How the collector works
+## The problem
 
-Each run (`findaroom collect`):
+UCL's study rooms are booked through [LibCal](https://library-calendars.ucl.ac.uk/r). It answers
+one question well: *is this room free at this time?* Students usually have different questions:
 
-1. **Discovery**, about once a day: walks every location and category page and records
-   each room or seat (name, capacity, category). Currently 11 locations, 23 categories, 404 spaces.
-2. **Availability:** one request per category covers the whole booking window
-   (LibCal shows only about 3–4 days ahead). Every 30-minute slot is either `free` or `booked`.
-3. **Diff:** compares with the stored state and writes only new slots and changes, in one
-   transaction.
+- **"Where can five of us sit for two hours tomorrow afternoon?"** LibCal makes you open each
+  library and room category one by one, and scan a grid per day.
+- **"How early do I need to book?"** Some rooms go days ahead, some are free an hour before.
+  Nobody knows which, so people either book far too early or miss out.
+- **"When are we all free?"** Group projects pick a time in a group chat, then someone discovers
+  there's no room then.
 
-| Table | What it holds |
+## What it does
+
+| | |
 |---|---|
-| `locations`, `categories`, `spaces` | What exists |
-| `features` | Room features LibCal filters by (whiteboard, wheelchair accessible, …); `spaces.filter_ids` refers to them |
-| `slots` | One row per space × 30-minute slot: first seen, current status, `booked_at` and `free_until` (the booking happened between these two times) |
-| `slot_changes` | Every transition (free→booked, booked→free cancellations, →gone) with its time window |
-| `runs` | Every collector run, so gaps in the data are visible |
+| **Find.** Group size, length, day, time of day, library and must-have features (whiteboard, accessible, …) → every free block that fits, across all 11 libraries and every bookable day, each with a deep link that opens the room's booking page on the right day. Searches live in the URL and are remembered. | ![Browse: one day's timeline for every room in a library](docs/screenshots/browse.png) |
+| **Plan.** A [When2Meet](https://www.when2meet.com)-style poll with no accounts: share a link, everyone paints their free times, and the best times are ranked by who's free *and* list the rooms free then. Link previews show the poll's own title and dates; the creator can edit, close or delete it. | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/poll-dark.png"><img alt="A group poll: five people's availability painted on a grid, with the best times listed alongside free rooms" src="docs/screenshots/poll.png"></picture> |
+| **Insights.** "Book at least 2 days ahead" per library, for the current part of UCL's year, with a chart of how availability drains as the day approaches (and a bad-day band), cancellation rates, when new days open, and an honest accuracy check. | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/insights-dark.png"><img alt="Insights: per-library booking advice and an availability-versus-lead-time curve with a confidence band" src="docs/screenshots/insights.png"></picture> |
 
-All timestamps are UTC; LibCal's Europe/London times are converted on the way in.
-A full run takes about 12 seconds and 23 requests, with a pause between each request.
+It also works as an installable app on phones, follows the system's light or dark mode, and is
+keyboard accessible (including the poll grids).
 
-After each run, housekeeping (`maintenance.run`) rolls finished slots up into statistics,
-refreshes the accuracy check once a day, deletes expired polls and prunes rate-limit counters.
+<p align="center"><img alt="The poll page on a phone" src="docs/screenshots/poll-mobile.png" width="300"></p>
 
-## How the forecasts work
+## How it's built
 
-The question is "how far ahead do I need to book?". For every finished slot, the collector
-knows when it was first seen and when (if ever) it was booked, so it knows whether the slot
-was still free 1 hour, 1 day, 3 days… before it started.
+```mermaid
+flowchart LR
+    L[("UCL LibCal<br/>public availability pages")]
 
-1. **Rollup** (`rollup.py`). Two hours after an hour of slots ends, it's counted into
-   `slot_stats`: one row per day × hour × category × room size, with how many slots were
-   watched and still free at each of 22 lead times (0 h to 14 days). Each hour is counted
-   exactly once: a watermark in `meta` moves in the same transaction. When new days first
-   appear is recorded in `release_stats`. Raw slots are deleted after 14 days.
-2. **Term time** (`terms.py`). Every day is tagged with its part of UCL's year: term,
-   reading week, third term (exams), holidays or closure. Rooms behave very differently in
-   each. *Update `terms.py` once a year when UCL publishes the next year's dates;* days outside
-   it fall back to "all periods".
-3. **Estimate** (`forecast.py`). The chance a slot is still free *h* hours ahead is estimated
-   for a specific library, period, time of day, weekday/weekend and room size. Small groups of
-   data are unreliable, so each estimate is pulled towards its parent (all libraries → library
-   → period → time of day → day type → room size), more strongly the less data it has
-   (Beta-binomial shrinkage, `K = 20`). Recent weeks count more (28-day half-life).
-4. **Advice.** "Book at least *h* ahead" is the longest lead time at which a slot is still
-   free more than half the time **on a bad day**: the lower end of a confidence interval
-   (`z = 1.28`), not the average. Nothing is shown until at least 30 finished slots back it up.
-5. **Accuracy** (`backtest`). Once a day, each past week is predicted using only the weeks
-   before it, then scored against what happened: the Brier score, compared with always
-   guessing the overall average (skill), and a calibration table. The Insights page shows it.
+    subgraph GA["GitHub Actions · every 30 min"]
+        C["Collector<br/>discover → fetch → diff"]
+        M["Housekeeping<br/>rollup · backtest · expiry"]
+    end
 
-## API
+    DB[("Neon Postgres<br/>slots · changes · slot_stats<br/>polls · live cache · rate limits")]
+
+    subgraph V["Vercel · London"]
+        A["FastAPI<br/>/api/*"]
+        W["Next.js<br/>site"]
+    end
+
+    U(["Students"])
+
+    L -- "23 requests a run" --> C
+    C --> DB
+    M --> DB
+    A <--> DB
+    A -. "live fetch, shared 3-min cache<br/>one instance at a time" .-> L
+    W -- "/api" --> A
+    U --> W
+```
+
+- **Collector** (Python, scheduled on GitHub Actions). About once a day it walks every location
+  and category page to discover the 400-odd rooms and seats. Every 30 minutes it fetches each
+  category's whole booking window (one request each), diffs it against the stored state, and
+  writes only the changes, in one transaction. Every 30-minute slot of every space has a
+  history: when it was first seen and the window in which it was booked or cancelled.
+- **API** (FastAPI on Vercel). Search and availability are live; forecasts and polls come
+  from the database.
+- **Site** (Next.js 16 on Vercel, same origin as the API).
+
+## Engineering highlights
+
+### Forecasting how far ahead to book
+
+For every finished slot, the collector knows whether it was still free 1 hour, 1 day, 3 days…
+before it started. Two hours after an hour ends, its slots are rolled up into `slot_stats` (one
+row per day × hour × category × room size, with counts at 22 lead times), exactly once: the
+watermark moves in the same transaction as the counts. Raw slots are then kept for 14 days only,
+so storage grows by about 90 MB a year.
+
+From those counts, for a given library, part of the year (term, reading week, exams,
+holidays), time of day, day type and group size:
+
+- **Shrinkage.** Small groups of data are noisy, so each estimate is pulled towards its parent
+  (all libraries → library → period → …), more strongly the less data it has (Beta-binomial,
+  `K = 20`). Recent weeks count more (28-day half-life).
+- **Advice for a bad day, not an average one.** "Book at least *h* ahead" is the longest lead at
+  which a slot is still free more than half the time *at the lower end of a confidence
+  interval*. Nothing is shown from fewer than 30 slots; until then it says "Not enough data yet".
+- **Measured, not assumed.** Once a day, each past week is predicted using only the weeks before
+  it and scored against what happened (Brier score, skill against always guessing the average,
+  and a calibration table). The Insights page shows the result.
+
+![Accuracy: skill score and a calibration chart comparing predicted with observed availability](docs/screenshots/accuracy.png)
+
+### Live, but polite to UCL
+
+Search hits LibCal directly so results are current, but the site must never become a load
+problem for UCL. Serverless hosts run many API instances, so an in-memory cache isn't enough:
+each category's fetch is cached for 3 minutes **in Postgres**, shared by every instance, with
+a short lease so only one instance asks UCL at a time. However busy the site gets, UCL sees
+about one request per category every 3 minutes. If LibCal is down, responses fall back to the
+collector's data, and every response says which source it used and how old it is.
+
+### Public, without accounts
+
+- **Poll links are the only key.** Ids are random; admin and edit tokens stay in the browser
+  that made them, and only their hashes are stored.
+- **Rate limits that hold across instances.** Counted in the database per client, where a
+  client is a salted hash of its IP address. Raw addresses are never stored, and counters
+  expire within a day. Over the limit, `429` with `Retry-After`.
+- **Data expires.** Polls and their answers are deleted 30 days after their last day, and the
+  poll page says so.
+
+### Testing and CI
+
+65 tests (pytest) cover parsing LibCal's pages, the collector's diffing, rollups, forecasts,
+search, polls, rate limits and the shared cache. They run on SQLite locally and **against a real
+Postgres** in CI, which then lints, type-checks and builds the web app.
+
+## Tech stack
+
+**Python 3.12** · uv · FastAPI · SQLAlchemy Core · psycopg 3 · pytest · ruff<br/>
+**TypeScript** · Next.js 16 (App Router, Cache Components) · React · Tailwind CSS 4 · SWR<br/>
+**Infrastructure** · Neon Postgres · Vercel (Services) · GitHub Actions
+
+## Running it locally
 
 ```bash
-uv run findaroom serve          # http://127.0.0.1:8000/docs for interactive docs
+uv sync
+uv run findaroom collect      # one collector run into data/findaroom.db (SQLite)
+uv run findaroom serve        # API on :8000, docs at /docs
 ```
+
+```bash
+cd web && npm install && npm run dev   # site on http://localhost:3000
+```
+
+```bash
+uv run pytest
+```
+
+[docs/DEPLOY.md](docs/DEPLOY.md) covers deploying the collector, database and site, and
+[web/README.md](web/README.md) the frontend's pages.
+
+<details>
+<summary><b>API reference</b></summary>
 
 | Endpoint | What it answers |
 |---|---|
 | `GET /api/search?people=5&minutes=120&earliest=09:00&latest=19:00` | Every free block that fits the group, across all libraries and every bookable day, each with a booking deep link |
 | `GET /api/availability?date=2026-12-07&location_id=692` | One day's slot grid per space |
 | `GET /api/locations`, `GET /api/spaces` | What exists (filter by `location_id`, `kind=room\|seat\|any`, `min_capacity`, `feature`) |
-| `GET /api/features` | Room features with short labels and how many rooms and seats have each. `search`, `availability` and `spaces` take `feature=780&feature=302` (must have all) |
-| `GET /api/insights` | Per library, for tomorrow's part of the year: "Book at least 2 days ahead", split by time of day, plus cancellation rate and release time |
+| `GET /api/features` | Room features with short labels and counts. `search`, `availability` and `spaces` take `feature=780&feature=302` (must have all) |
+| `GET /api/insights` | Per library, for tomorrow's part of the year: "Book at least 2 days ahead", by time of day, plus cancellation rate and release time |
 | `GET /api/insights/curve?location_id=&band=&people=` | Estimated share still free *h* hours ahead, with its pessimistic bound and sample size |
 | `GET /api/insights/forecast?date=&start=&people=` | Advice for one specific day and time, and when that day opens for booking |
 | `GET /api/insights/accuracy` | How well forecasts predicted past weeks they hadn't seen |
@@ -86,129 +169,31 @@ uv run findaroom serve          # http://127.0.0.1:8000/docs for interactive doc
 | `GET /api/health` | Whether the collector is running on schedule |
 | `POST /api/polls` | Create a group poll; returns its id and an admin token |
 | `GET /api/polls/{id}` | The poll, everyone's answers, the best times ranked by who's free, and which rooms fit then |
+| `GET /api/polls/{id}/preview` | Title, dates and answer count only, for link previews |
+| `PATCH`/`DELETE /api/polls/{id}` | The creator changes settings, closes/reopens or deletes the poll (`X-Admin-Token`) |
 | `POST /api/polls/{id}/responses` | Add your name and free slots; returns an edit token |
 | `PUT`/`DELETE /api/polls/{id}/responses/{rid}` | Change or remove an answer (`X-Edit-Token`, or `X-Admin-Token` to remove) |
 | `PUT /api/polls/{id}/booking` | The creator marks which room they booked (`X-Admin-Token`) |
-| `PATCH /api/polls/{id}` | The creator changes settings, or closes/reopens the poll (`X-Admin-Token`). Answers outside new dates or hours are hidden, not deleted |
-| `DELETE /api/polls/{id}` | The creator deletes the poll and its answers now (`X-Admin-Token`) |
-| `GET /api/polls/{id}/preview` | Title, dates and answer count only, for link previews (no live lookups) |
 
-**Live, but polite.** Search and availability fetch LibCal directly, so results are current.
-Each category's fetch is cached for 3 minutes **in the database**, shared by every API instance
-(serverless hosts run several): an instance reuses another's recent fetch, and a short lease
-means only one of them asks UCL at a time. However busy the site gets, UCL sees about one
-request per category every 3 minutes. If LibCal is unreachable, responses fall back to the
-collector's stored data, nobody retries for a minute, and every response says which data it
-used (`source`, `as_of`).
+</details>
 
-**Rate limits.** Creating polls (10 an hour, 30 a day), answering and editing are limited per
-client, counted in the database so the limits hold across instances. Live reads are capped
-per instance. Clients are identified by a salted hash of their IP address; raw addresses are
-never stored, and counters expire within a day. Over the limit, the API answers `429` with a
-`Retry-After` header.
+<details>
+<summary><b>Database tables</b></summary>
 
-**Forecasts are honest about sparse data.** A lead-time figure only uses slots that were
-actually being watched at that lead time, and nothing is reported from fewer than 30 slots.
-Until enough history exists, the advice is "Not enough data yet".
+| Table | What it holds |
+|---|---|
+| `locations`, `categories`, `spaces`, `features` | What exists, and the room features LibCal filters by |
+| `slots` | One row per space × 30-minute slot: first seen, current status, and the window in which it was booked |
+| `slot_changes` | Every transition (free→booked, cancellations, →gone) with its time window |
+| `slot_stats`, `release_stats` | The rolled-up history forecasts are made from |
+| `runs` | Every collector run, so gaps in the data are visible |
+| `polls`, `poll_responses` | Group polls (deleted 30 days after their last day) |
+| `live_cache`, `rate_limits`, `meta` | The shared LibCal cache, rate-limit counters, watermarks |
 
-**Booking links** open the room's LibCal page on the right day (`/space/<id>?date=...`),
-so you just pick the start time and sign in.
+All timestamps are UTC; LibCal's Europe/London times are converted on the way in.
 
-**Polls need no accounts.** The poll link is the only way in: ids are random, and the admin
-and edit tokens stay in the browser that made them (only their hashes are stored). A poll
-can span up to 14 days; best times count only days UCL has opened for booking as "rooms
-free", and say so for days that aren't open yet. Polls and their answers are **deleted 30
-days after their last day** (the collector's run does the housekeeping), and the poll page
-says when.
+</details>
 
-**Schema changes.** `create_all()` adds new tables but never alters existing ones, so columns
-added later are listed in `db._ADDED_COLUMNS` and added on startup if missing (currently
-`polls.closed_at`). Add any future column there too.
+## License
 
-## Running it locally
-
-Two terminals:
-
-```bash
-uv run findaroom serve                 # API on :8000
-```
-
-```bash
-cd web && npm install && npm run dev   # site on http://localhost:3000
-```
-
-See [web/README.md](web/README.md) for the frontend.
-
-## Local development
-
-```bash
-uv sync
-uv run findaroom collect      # writes to data/findaroom.db (SQLite)
-uv run findaroom status       # counts and recent runs
-uv run findaroom serve        # API on :8000
-uv run pytest                 # SQLite; set TEST_DATABASE_URL to a throwaway Postgres to test on that
-```
-
-Set `DATABASE_URL` to use Postgres instead (see `.env.example`).
-
-## Checks (CI)
-
-`.github/workflows/ci.yml` runs on every push to `main` (docs-only pushes excepted) and on
-pull requests: Python lint and the full test suite **against a real Postgres** (a service
-container), then the web app's lint, type check and production build. While the repo is
-private, each run spends about 4 of the 2,000 free Actions minutes, alongside the collector's
-~1,450; on a public repo, Actions minutes are free.
-
-## Deploying the collector (GitHub Actions + Neon)
-
-`.github/workflows/collect.yml` runs the collector at :07 and :37 past every hour.
-
-1. **Create the database:** sign up at [neon.tech](https://neon.tech) (free plan), create a
-   project, and copy the connection string (`postgresql://...?sslmode=require`).
-2. **Push this repo** to a **private** GitHub repository.
-3. **Add the secret:** in the repo, go to *Settings → Secrets and variables → Actions →
-   New repository secret*. Name it `DATABASE_URL` and paste the Neon string as its value.
-4. **Test it:** under *Actions → collect → Run workflow*, start a run. It should finish green
-   in under a minute and print `ok requests=46 ...`.
-5. Done. Scheduled runs start on their own. To check the data from your laptop:
-   `DATABASE_URL='<neon string>' uv run findaroom status`.
-
-**Cost:** each run is billed as 1 minute, so about 1,450 of the 2,000 free private-repo minutes
-a month. (The GitHub Student Developer Pack raises the limit to 3,000.)
-
-**Storage:** raw slots are about 2.5 MB a day but are kept for only 14 days (about 35 MB).
-The statistics that replace them grow by roughly 90 MB a year, so the Neon free tier (0.5 GB)
-lasts years. `findaroom status` prints the database size.
-
-## Hosting the app (Vercel)
-
-The site and the API deploy as **one Vercel project** with two services (Vercel's Services
-feature, in beta, free on the Hobby plan). `vercel.json` at the repo root defines them:
-
-| Service | Folder | Public path |
-|---|---|---|
-| `api` (FastAPI, via `app.py`) | repo root | `/api/*` |
-| `web` (Next.js) | `web/` | everything else |
-
-Both share one address, so the browser calls `/api/...` on the same site. The API receives the
-full path (`/api/health`), which is what its routes expect.
-
-1. **Sign up** at [vercel.com](https://vercel.com) with GitHub, and give it access to this repo only.
-2. *Add New → Project* and import the repo. Leave the root directory as `./`: Vercel reads
-   `vercel.json` and sets up both services.
-3. Add one environment variable, `DATABASE_URL`: the Neon string, **pooled** (in Neon's
-   *Connect* dialog, turn on connection pooling; the host then contains `-pooler`).
-   Also add `RATE_LIMIT_SALT`: any long random string (e.g. from `openssl rand -hex 32`). It
-   keeps the hashed client ids in the rate-limit table unguessable.
-4. Deploy. Then check `https://<your address>/api/health` (it should say `"ok": true`), open
-   the site and create a poll. Its share link uses that address.
-
-`vercel.json` also runs functions in London (`lhr1`), next to Neon and UCL. After the first
-deploy, confirm it under *Settings → Functions → Function Region*. It also keeps `web/`,
-`tests/` and `data/` out of the API's bundle.
-
-Locally nothing changes: `next dev` proxies `/api` to `uv run findaroom serve` on :8000 (see
-`web/next.config.ts`). Set `API_URL` to point the site at a different API.
-
-**Good to know:** the API is public at `/api`, so anyone with the site's address can create
-polls. That's fine for sharing among friends; add rate limiting before promoting it widely.
+[MIT](LICENSE)
