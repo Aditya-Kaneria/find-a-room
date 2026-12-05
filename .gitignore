@@ -6,3 +6,6 @@ __pycache__/
 data/
 .env
 .DS_Store
+.neon
+node_modules/
+.env.local
