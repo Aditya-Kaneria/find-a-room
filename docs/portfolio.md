@@ -7,7 +7,7 @@ Ready-to-paste text for the repo page, a portfolio card and a CV.
 - **Description:** Find a free UCL study room for your group, forecast how far ahead to book, and agree on a time with group polls.
 - **Website:** https://find-a-room-api.vercel.app
 - **Topics:** `ucl` `study-rooms` `fastapi` `nextjs` `postgres` `forecasting` `github-actions` `vercel` `python` `typescript`
-- **Social preview** (Settings → General → Social preview): `docs/screenshots/find.png`
+- **Social preview** (Settings → General → Social preview): `docs/social-preview.png` (1280 × 640)
 
 ## Portfolio card
 
