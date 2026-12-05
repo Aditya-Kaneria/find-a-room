@@ -2,7 +2,8 @@
 
 Next.js 16 (App Router, Cache Components) + Tailwind CSS 4. It talks to the Python API through a
 rewrite (`/api/*` → `API_URL`, default `http://127.0.0.1:8000`), so the browser only ever
-sees one origin.
+sees one origin. On Vercel the rewrite is off: the root `vercel.json` routes `/api/*` to the
+API service directly.
 
 ```bash
 npm install

@@ -121,30 +121,31 @@ months. Before it fills, old raw slots will be rolled up into compact forecast s
 
 ## Hosting the app (Vercel)
 
-The site and the API deploy as **two Vercel projects from this one repo**, both on the free
-Hobby plan. The site proxies `/api/*` to the API, so the browser only ever sees one address.
+The site and the API deploy as **one Vercel project** with two services (Vercel's Services
+feature, in beta, free on the Hobby plan). `vercel.json` at the repo root defines them:
 
-| Project | Root directory | Environment variable |
+| Service | Folder | Public path |
 |---|---|---|
-| API (FastAPI) | `./` (repo root) | `DATABASE_URL`: the Neon string, **pooled** (host contains `-pooler`) |
-| Site (Next.js) | `web` | `API_URL`: the API project's address, e.g. `https://find-a-room-api.vercel.app` (no trailing slash) |
+| `api` (FastAPI, via `app.py`) | repo root | `/api/*` |
+| `web` (Next.js) | `web/` | everything else |
+
+Both share one address, so the browser calls `/api/...` on the same site. The API receives the
+full path (`/api/health`), which is what its routes expect.
 
 1. **Sign up** at [vercel.com](https://vercel.com) with GitHub, and give it access to this repo only.
-2. **API first:** *Add New → Project*, import the repo, name it (e.g. `find-a-room-api`), keep
-   the root directory as `./`, add `DATABASE_URL`, and deploy. Vercel finds the app through
-   `app.py`. Check `https://<api address>/api/health`; it should say `"ok": true`.
-3. **Then the site:** import the same repo again, name it (e.g. `find-a-room`), set the root
-   directory to `web`, add `API_URL`, and deploy.
-4. Open the site's address and create a poll. Its share link uses that address.
+2. *Add New → Project* and import the repo. Leave the root directory as `./`: Vercel reads
+   `vercel.json` and sets up both services.
+3. Add one environment variable, `DATABASE_URL`: the Neon string, **pooled** (in Neon's
+   *Connect* dialog, turn on connection pooling; the host then contains `-pooler`).
+4. Deploy. Then check `https://<your address>/api/health` (it should say `"ok": true`), open
+   the site and create a poll. Its share link uses that address.
 
-`vercel.json` runs the API in London (`lhr1`), next to Neon and UCL, and keeps `web/`,
-`tests/` and `data/` out of the API bundle. `API_URL` is read at build time: if you change
-it, redeploy the site.
+`vercel.json` also runs functions in London (`lhr1`), next to Neon and UCL. After the first
+deploy, confirm it under *Settings → Functions → Function Region*. It also keeps `web/`,
+`tests/` and `data/` out of the API's bundle.
 
-**Optional, fewer builds:** every push rebuilds both projects. To skip unchanged ones, set
-*Settings → Git → Ignored Build Step* to a custom command (exit code 0 skips the build):
-- API: `git diff --quiet HEAD^ HEAD -- src app.py pyproject.toml uv.lock vercel.json .python-version`
-- Site: `git diff --quiet HEAD^ HEAD -- .`
+Locally nothing changes: `next dev` proxies `/api` to `uv run findaroom serve` on :8000 (see
+`web/next.config.ts`). Set `API_URL` to point the site at a different API.
 
-**Good to know:** the API address is public, so anyone who finds it can create polls. That's
-fine for sharing among friends; add rate limiting before promoting the site widely.
+**Good to know:** the API is public at `/api`, so anyone with the site's address can create
+polls. That's fine for sharing among friends; add rate limiting before promoting it widely.
