@@ -6,20 +6,28 @@ I book this room right now?". So the API fetches LibCal itself, on demand:
 * One request per category covers its whole booking window, and the result is
   cached for ``CACHE_TTL``. Nobody using the site means no requests to UCL;
   many people using it still means at most one request per category per TTL.
-* Concurrent requests for the same category share one fetch.
-* If LibCal can't be reached, it falls back to what the collector last stored.
+* The cache is shared through the database. Serverless hosts run several
+  instances, so before asking UCL an instance checks whether another one has
+  fetched recently, and takes a short lease so only one of them fetches at a
+  time. However busy the site gets, UCL sees about one request per category
+  per ``CACHE_TTL``.
+* Concurrent requests within an instance share one fetch.
+* If LibCal can't be reached, it falls back to what the collector last stored,
+  and waits ``FAILURE_BACKOFF`` before trying UCL again.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from . import collect, db
 from .libcal import AsyncLibCalClient, CategoryPage
@@ -28,6 +36,10 @@ log = logging.getLogger(__name__)
 
 CACHE_TTL = timedelta(minutes=3)
 CATALOGUE_TTL = timedelta(hours=1)
+LEASE = timedelta(seconds=20)  # how long one instance may take to fetch a category
+FAILURE_BACKOFF = timedelta(seconds=60)  # after UCL fails, nobody retries for this long
+PEER_WAIT_S = 4.0  # how long to wait for another instance's fetch to land
+SHARED_MAX_AGE = timedelta(minutes=15)  # older shared data loses to the collector's
 
 
 @dataclass(frozen=True)
@@ -129,10 +141,100 @@ class AvailabilityService:
             return cached
         task = self._inflight.get(category_id)
         if task is None:
-            task = asyncio.create_task(self._fetch(category_id))
+            task = asyncio.create_task(self._load(category_id))
             self._inflight[category_id] = task
             task.add_done_callback(lambda _: self._inflight.pop(category_id, None))
         return await task
+
+    async def _load(self, category_id: int) -> CategoryAvailability:
+        """Use another instance's recent fetch, or fetch ourselves if we win the lease."""
+        shared = await asyncio.to_thread(self._read_shared, category_id)
+        if shared and db.utcnow() - shared.as_of < CACHE_TTL:
+            self._cache[category_id] = shared
+            return shared
+        claim = await asyncio.to_thread(self._claim, category_id)
+        if claim == "won":
+            return await self._fetch(category_id)
+        if claim == "backoff":  # UCL failed moments ago: don't wait, use the collector's data
+            return await asyncio.to_thread(self._stored, category_id, db.utcnow())
+        # Another instance is fetching: wait briefly for its result.
+        deadline = time.monotonic() + PEER_WAIT_S
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.4)
+            shared = await asyncio.to_thread(self._read_shared, category_id)
+            if shared and db.utcnow() - shared.as_of < CACHE_TTL:
+                self._cache[category_id] = shared
+                return shared
+        now = db.utcnow()
+        if shared and now - shared.as_of < SHARED_MAX_AGE:
+            return shared
+        return await asyncio.to_thread(self._stored, category_id, now)
+
+    def _read_shared(self, category_id: int) -> CategoryAvailability | None:
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(db.live_cache.c.fetched_at, db.live_cache.c.payload).where(
+                    db.live_cache.c.category_id == category_id
+                )
+            ).first()
+        if row is None or row.fetched_at is None or not row.payload:
+            return None
+        slots: dict[int, list[LiveSlot]] = {}
+        for space_id, start, end, status in json.loads(row.payload):
+            slots.setdefault(space_id, []).append(
+                LiveSlot(datetime.fromtimestamp(start, UTC), datetime.fromtimestamp(end, UTC), status)
+            )
+        return CategoryAvailability(category_id, slots, row.fetched_at, "live")
+
+    def _claim(self, category_id: int) -> str:
+        """Try to take the fetch lease: "won", "busy" (another instance has it) or "backoff"."""
+        now = db.utcnow()
+        t = db.live_cache
+        with self.engine.begin() as conn:
+            res = conn.execute(
+                t.update()
+                .where(
+                    t.c.category_id == category_id,
+                    or_(t.c.lease_until.is_(None), t.c.lease_until < now),
+                    or_(t.c.backoff_until.is_(None), t.c.backoff_until < now),
+                )
+                .values(lease_until=now + LEASE)
+            )
+            if res.rowcount == 1:
+                return "won"
+            row = conn.execute(select(t.c.backoff_until).where(t.c.category_id == category_id)).first()
+            if row is not None:
+                return "backoff" if row.backoff_until and row.backoff_until >= now else "busy"
+            try:
+                with conn.begin_nested():
+                    conn.execute(t.insert().values(category_id=category_id, lease_until=now + LEASE))
+                return "won"
+            except IntegrityError:  # another instance inserted it first
+                return "busy"
+
+    def _store_shared(self, result: CategoryAvailability) -> None:
+        payload = json.dumps(
+            [
+                [sid, int(s.start.timestamp()), int(s.end.timestamp()), s.status]
+                for sid, sl in result.slots.items()
+                for s in sl
+            ],
+            separators=(",", ":"),
+        )
+        with self.engine.begin() as conn:
+            conn.execute(
+                db.live_cache.update()
+                .where(db.live_cache.c.category_id == result.category_id)
+                .values(fetched_at=result.as_of, payload=payload, lease_until=None)
+            )
+
+    def _back_off(self, category_id: int) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(
+                db.live_cache.update()
+                .where(db.live_cache.c.category_id == category_id)
+                .values(lease_until=None, backoff_until=db.utcnow() + FAILURE_BACKOFF)
+            )
 
     async def _fetch(self, category_id: int) -> CategoryAvailability:
         page = self.catalogue.pages[category_id]
@@ -154,7 +256,10 @@ class AvailabilityService:
             result = CategoryAvailability(category_id, slots, now, "live")
         except Exception as e:  # noqa: BLE001 - degrade to stored data
             log.warning("live fetch for category %s failed (%s); using stored data", category_id, e)
-            result = self._stored(category_id, now)
+            await asyncio.to_thread(self._back_off, category_id)
+            result = await asyncio.to_thread(self._stored, category_id, now)
+        else:
+            await asyncio.to_thread(self._store_shared, result)
         self._cache[category_id] = result
         return result
 

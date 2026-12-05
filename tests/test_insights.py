@@ -61,11 +61,10 @@ def test_heatmap_cells():
     assert (cell["weekday"], cell["hour"], cell["slots"], cell["booked_share"]) == (0, 14, 10, 0.8)
 
 
-def test_lead_time_from_database(tmp_path):
+def test_lead_time_from_database(engine):
     """End to end: collector rows -> load_observed -> curve."""
     from findaroom import db
 
-    engine = db.get_engine("sqlite://")
     t0 = START - timedelta(hours=48)
     with engine.begin() as c:
         c.execute(db.locations.insert().values(id=1, name="Lib"))

@@ -22,6 +22,14 @@ from .live import LiveSlot
 
 SLOT = timedelta(minutes=30)
 MAX_DAYS = 14
+RETENTION_DAYS = 30  # polls and their answers are deleted this long after their last day
+
+
+def expires_on(date_to: str) -> str:
+    """The last day a poll is kept."""
+    return (date.fromisoformat(date_to) + timedelta(days=RETENTION_DAYS)).isoformat()
+
+
 ID_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: easy to read aloud
 
 

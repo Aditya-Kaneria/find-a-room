@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
-from . import collect, db
+from . import collect, db, maintenance
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
@@ -19,8 +20,20 @@ def cmd_collect(args: argparse.Namespace) -> int:
         f"new={stats.new_slots} changes={stats.changes} discovered={stats.discovered} "
         f"failed_categories={stats.failed_categories or '-'}"
     )
+    try:
+        pruned = maintenance.run(engine)
+        print(f"pruned polls={pruned.polls} answers={pruned.answers} rate_counters={pruned.rate_counters}")
+    except Exception as e:  # noqa: BLE001 - housekeeping must never fail a collection
+        print(f"prune failed: {e}", file=sys.stderr)
     # Some categories failing is tolerable; all of them failing is not.
     return 1 if stats.slots_seen == 0 else 0
+
+
+def _database_bytes(engine, conn) -> int | None:
+    if engine.dialect.name == "postgresql":
+        return conn.execute(text("select pg_database_size(current_database())")).scalar()
+    path = engine.url.database
+    return os.path.getsize(path) if path and os.path.exists(path) else None
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -29,6 +42,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         count = lambda t: conn.execute(select(func.count()).select_from(t)).scalar()
         print(f"locations={count(db.locations)} categories={count(db.categories)} spaces={count(db.spaces)}")
         print(f"slots={count(db.slots)} slot_changes={count(db.slot_changes)} runs={count(db.runs)}")
+        print(f"polls={count(db.polls)} answers={count(db.poll_responses)}")
+        size = _database_bytes(engine, conn)
+        if size is not None:
+            print(f"database size={size / 1e6:.1f} MB (Neon's free plan allows 512 MB)")
         print("\nlast runs:")
         for r in conn.execute(select(db.runs).order_by(db.runs.c.started_at.desc()).limit(args.runs)):
             dur = (r.finished_at - r.started_at).total_seconds() if r.finished_at else None

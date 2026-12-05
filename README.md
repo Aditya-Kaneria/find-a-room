@@ -57,9 +57,18 @@ uv run findaroom serve          # http://127.0.0.1:8000/docs for interactive doc
 | `PUT /api/polls/{id}/booking` | The creator marks which room they booked (`X-Admin-Token`) |
 
 **Live, but polite.** Search and availability fetch LibCal directly, so results are current.
-Each category is cached for 3 minutes and concurrent requests share one fetch, so traffic to
-UCL stays tiny however many people use it. If LibCal is unreachable, responses fall back to
-the collector's stored data, and every response says which it used (`source`, `as_of`).
+Each category's fetch is cached for 3 minutes **in the database**, shared by every API instance
+(serverless hosts run several): an instance reuses another's recent fetch, and a short lease
+means only one of them asks UCL at a time. However busy the site gets, UCL sees about one
+request per category every 3 minutes. If LibCal is unreachable, responses fall back to the
+collector's stored data, nobody retries for a minute, and every response says which data it
+used (`source`, `as_of`).
+
+**Rate limits.** Creating polls (10 an hour, 30 a day), answering and editing are limited per
+client, counted in the database so the limits hold across instances. Live reads are capped
+per instance. Clients are identified by a salted hash of their IP address; raw addresses are
+never stored, and counters expire within a day. Over the limit, the API answers `429` with a
+`Retry-After` header.
 
 **Forecasts are honest about sparse data.** A lead-time figure only uses slots that were
 actually being watched at that lead time, and nothing is reported from fewer than 30 slots.
@@ -71,7 +80,9 @@ so you just pick the start time and sign in.
 **Polls need no accounts.** The poll link is the only way in: ids are random, and the admin
 and edit tokens stay in the browser that made them (only their hashes are stored). A poll
 can span up to 14 days; best times count only days UCL has opened for booking as "rooms
-free", and say so for days that aren't open yet.
+free", and say so for days that aren't open yet. Polls and their answers are **deleted 30
+days after their last day** (the collector's run does the housekeeping), and the poll page
+says when.
 
 ## Running it locally
 
@@ -94,10 +105,18 @@ uv sync
 uv run findaroom collect      # writes to data/findaroom.db (SQLite)
 uv run findaroom status       # counts and recent runs
 uv run findaroom serve        # API on :8000
-uv run pytest
+uv run pytest                 # SQLite; set TEST_DATABASE_URL to a throwaway Postgres to test on that
 ```
 
 Set `DATABASE_URL` to use Postgres instead (see `.env.example`).
+
+## Checks (CI)
+
+`.github/workflows/ci.yml` runs on every push to `main` (docs-only pushes excepted) and on
+pull requests: Python lint and the full test suite **against a real Postgres** (a service
+container), then the web app's lint, type check and production build. While the repo is
+private, each run spends about 4 of the 2,000 free Actions minutes, alongside the collector's
+~1,450; on a public repo, Actions minutes are free.
 
 ## Deploying the collector (GitHub Actions + Neon)
 
@@ -116,8 +135,9 @@ Set `DATABASE_URL` to use Postgres instead (see `.env.example`).
 **Cost:** each run is billed as 1 minute, so about 1,450 of the 2,000 free private-repo minutes
 a month. (The GitHub Student Developer Pack raises the limit to 3,000.)
 
-**Storage:** about 14,500 new slot rows a day. The Neon free tier (0.5 GB) holds several
-months. Before it fills, old raw slots will be rolled up into compact forecast statistics.
+**Storage:** about 12,000 new slot rows a day, roughly 2.5 MB. The Neon free tier (0.5 GB)
+holds about six months; `findaroom status` prints the database size. Before it fills, old raw
+slots will be rolled up into the compact statistics the forecasts use.
 
 ## Hosting the app (Vercel)
 
@@ -137,6 +157,8 @@ full path (`/api/health`), which is what its routes expect.
    `vercel.json` and sets up both services.
 3. Add one environment variable, `DATABASE_URL`: the Neon string, **pooled** (in Neon's
    *Connect* dialog, turn on connection pooling; the host then contains `-pooler`).
+   Also add `RATE_LIMIT_SALT`: any long random string (e.g. from `openssl rand -hex 32`). It
+   keeps the hashed client ids in the rate-limit table unguessable.
 4. Deploy. Then check `https://<your address>/api/health` (it should say `"ok": true`), open
    the site and create a poll. Its share link uses that address.
 

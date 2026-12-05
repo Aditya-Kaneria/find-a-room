@@ -198,6 +198,29 @@ poll_responses = Table(
 )
 Index("ix_poll_responses_poll", poll_responses.c.poll_id)
 
+# Shared cache of live LibCal fetches, so every API instance (serverless hosts
+# run several) reuses one fetch per category instead of each asking UCL.
+live_cache = Table(
+    "live_cache",
+    metadata,
+    Column("category_id", Integer, primary_key=True),
+    Column("fetched_at", UTCDateTime),
+    Column("payload", Text),  # JSON: [[space_id, start_epoch, end_epoch, status], ...]
+    Column("lease_until", UTCDateTime),  # an instance is fetching until then
+    Column("backoff_until", UTCDateTime),  # UCL failed; nobody retries until then
+)
+
+# Fixed-window request counters for rate limiting. ``key`` is
+# "<action>:<hashed client>:<window start>", so no raw IP addresses are stored.
+rate_limits = Table(
+    "rate_limits",
+    metadata,
+    Column("key", String(120), primary_key=True),
+    Column("count", Integer, nullable=False),
+    Column("expires_at", UTCDateTime, nullable=False),
+)
+Index("ix_rate_limits_expires", rate_limits.c.expires_at)
+
 
 def database_url() -> str:
     url = os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)

@@ -192,6 +192,7 @@ export interface Poll extends Freshness {
   options: PollOption[];
   rooms_free: Record<string, number>;
   booking: { space: Space; start: string; end: string; booking_url: string } | null;
+  expires_on: string; // YYYY-MM-DD: the poll and its answers are deleted after this day
 }
 
 export interface PollInput {

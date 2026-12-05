@@ -1,7 +1,5 @@
-import os
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from sqlalchemy import select
 
 from findaroom import collect, db
@@ -42,23 +40,6 @@ class FakeClient:
 
     def close(self):
         pass
-
-
-@pytest.fixture
-def engine():
-    # Set TEST_DATABASE_URL to run against a throwaway Postgres. Never point it
-    # at the real database: every test wipes all tables.
-    url = os.environ.get("TEST_DATABASE_URL")
-    if not url:
-        return db.get_engine("sqlite://")
-    if url == os.environ.get("DATABASE_URL"):
-        pytest.exit("TEST_DATABASE_URL must not be the production DATABASE_URL")
-    if url.startswith(("postgres://", "postgresql://")):
-        url = "postgresql+psycopg://" + url.split("://", 1)[1]
-    engine = db.get_engine(url)
-    db.metadata.drop_all(engine)
-    db.metadata.create_all(engine)
-    return engine
 
 
 def slot_row(engine, hhmm):

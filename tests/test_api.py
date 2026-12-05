@@ -45,11 +45,12 @@ class FakeAsyncClient:
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
+def client(db_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", db_url)
     engine = db.get_engine()
     with engine.begin() as conn:
         collect.save_discovery(conn, [PAGE], db.utcnow())
+    engine.dispose()
     from findaroom import api
 
     with TestClient(api.app) as c:

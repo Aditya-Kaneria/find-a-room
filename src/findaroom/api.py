@@ -20,6 +20,9 @@ Endpoints:
   PUT    /api/polls/{id}/responses/{rid}     edit it (X-Edit-Token)
   DELETE /api/polls/{id}/responses/{rid}     remove it (X-Edit-Token or X-Admin-Token)
   PUT    /api/polls/{id}/booking             record the booked room (X-Admin-Token)
+
+Writes are rate limited per client (see ratelimit.py); polls expire
+polls.RETENTION_DAYS after their last day.
 """
 
 from __future__ import annotations
@@ -30,12 +33,12 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from . import db, insights, polls
+from . import db, insights, polls, ratelimit
 from .collect import LONDON
 from .libcal import booking_url
 from .live import AvailabilityService, CategoryAvailability, SpaceInfo
@@ -193,6 +196,21 @@ def _engine():
     return state["engine"]
 
 
+_reads = ratelimit.ReadLimiter()
+
+
+def limit_reads(request: Request) -> None:
+    """Endpoints that can trigger a live fetch: a per-instance cap per client."""
+    _reads.check(ratelimit.client_id(request))
+
+
+def limit_writes(action: str):
+    def dependency(request: Request) -> None:
+        ratelimit.hit(_engine(), action, ratelimit.client_id(request))
+
+    return Depends(dependency)
+
+
 def _space_out(s: SpaceInfo) -> SpaceOut:
     return SpaceOut(
         id=s.id,
@@ -315,7 +333,7 @@ def spaces(
     return [_space_out(s) for s in sorted(found.values(), key=lambda s: (s.location_name, s.name))]
 
 
-@app.get("/api/availability", response_model=AvailabilityOut)
+@app.get("/api/availability", response_model=AvailabilityOut, dependencies=[Depends(limit_reads)])
 async def availability(
     day: date | None = Query(None, alias="date", description="Defaults to today (London)"),
     location_id: list[int] | None = Query(None),
@@ -344,7 +362,7 @@ async def availability(
     return AvailabilityOut(date=day, spaces=rows, **_freshness(results))
 
 
-@app.get("/api/search", response_model=SearchOut)
+@app.get("/api/search", response_model=SearchOut, dependencies=[Depends(limit_reads)])
 async def search(
     people: int = Query(1, ge=1, le=30),
     minutes: int = Query(60, ge=30, le=12 * 60, multiple_of=30),
@@ -570,12 +588,17 @@ class PollOut(Freshness):
     options: list[OptionOut]
     rooms_free: dict[str, int]  # slot key -> fitting rooms free (bookable days only)
     booking: BookingOut | None
+    expires_on: str  # the poll and its answers are deleted after this day
 
 
 def _poll_row(conn, poll_id: str):
     row = conn.execute(select(db.polls).where(db.polls.c.id == poll_id)).first()
     if row is None:
-        raise HTTPException(404, "No poll with that link. It may have been mistyped.")
+        raise HTTPException(
+            404,
+            "No poll with that link. It may have been mistyped, or it expired "
+            f"(polls are deleted {polls.RETENTION_DAYS} days after their last day).",
+        )
     return row
 
 
@@ -586,7 +609,9 @@ def _clean_name(name: str) -> str:
     return name
 
 
-@app.post("/api/polls", response_model=PollCreated, status_code=201)
+@app.post(
+    "/api/polls", response_model=PollCreated, status_code=201, dependencies=[limit_writes("poll_create")]
+)
 def create_poll(body: PollIn):
     err = polls.validate_settings(body.date_from, body.date_to, body.earliest, body.latest, body.minutes)
     if err:
@@ -615,7 +640,7 @@ def create_poll(body: PollIn):
     return PollCreated(id=poll_id, admin_token=token)
 
 
-@app.get("/api/polls/{poll_id}", response_model=PollOut)
+@app.get("/api/polls/{poll_id}", response_model=PollOut, dependencies=[Depends(limit_reads)])
 async def get_poll(poll_id: str):
     with _engine().connect() as conn:
         p = _poll_row(conn, poll_id)
@@ -692,6 +717,7 @@ async def get_poll(poll_id: str):
         ],
         rooms_free=polls.rooms_free_by_slot(grid, free, bookable_until),
         booking=booking,
+        expires_on=polls.expires_on(p.date_to),
         **fresh,
     )
 
@@ -701,7 +727,12 @@ def _valid_keys(p, available: list[str]) -> str:
     return ",".join(sorted({k for k in available if k in grid}))
 
 
-@app.post("/api/polls/{poll_id}/responses", response_model=AnswerSaved, status_code=201)
+@app.post(
+    "/api/polls/{poll_id}/responses",
+    response_model=AnswerSaved,
+    status_code=201,
+    dependencies=[limit_writes("answer_add")],
+)
 def add_answer(poll_id: str, body: AnswerIn):
     name = _clean_name(body.name)
     token = polls.new_token()
@@ -744,7 +775,11 @@ def _answer_row(conn, poll_id: str, rid: int):
     return row
 
 
-@app.put("/api/polls/{poll_id}/responses/{rid}", response_model=AnswerSaved)
+@app.put(
+    "/api/polls/{poll_id}/responses/{rid}",
+    response_model=AnswerSaved,
+    dependencies=[limit_writes("answer_edit")],
+)
 def edit_answer(poll_id: str, rid: int, body: AnswerIn, x_edit_token: str | None = Header(None)):
     name = _clean_name(body.name)
     with _engine().begin() as conn:
@@ -772,7 +807,9 @@ def edit_answer(poll_id: str, rid: int, body: AnswerIn, x_edit_token: str | None
     return AnswerSaved(id=rid, name=name, available=[k for k in available.split(",") if k])
 
 
-@app.delete("/api/polls/{poll_id}/responses/{rid}", status_code=204)
+@app.delete(
+    "/api/polls/{poll_id}/responses/{rid}", status_code=204, dependencies=[limit_writes("answer_delete")]
+)
 def delete_answer(
     poll_id: str,
     rid: int,
@@ -791,7 +828,7 @@ def delete_answer(
     return Response(status_code=204)
 
 
-@app.put("/api/polls/{poll_id}/booking", status_code=204)
+@app.put("/api/polls/{poll_id}/booking", status_code=204, dependencies=[limit_writes("booking")])
 def set_booking(poll_id: str, body: BookingIn, x_admin_token: str | None = Header(None)):
     with _engine().begin() as conn:
         p = _poll_row(conn, poll_id)

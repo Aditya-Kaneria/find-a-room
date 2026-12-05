@@ -182,11 +182,23 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
   );
 }
 
-export function ErrorNote({ error }: { error: Error }) {
+export function ErrorNote({ error }: { error: Error & { status?: number } }) {
+  const tooMany = error.status === 429;
   return (
-    <div className="card border border-[#f6c9bd] bg-accent-tint px-5 py-4 text-sm text-accent-deep">
-      Couldn&apos;t reach the Find A Room API ({error.message}). Is <code className="font-mono">findaroom serve</code>{" "}
-      running?
+    <div role="alert" className="card border border-[#f6c9bd] bg-accent-tint px-5 py-4 text-sm text-accent-deep">
+      {tooMany ? (
+        "You're going a bit fast. Wait a minute, then try again."
+      ) : (
+        <>
+          Couldn&apos;t load this just now. Check your connection and try again in a moment.
+          {process.env.NODE_ENV === "development" && (
+            <>
+              {" "}
+              ({error.message}. Is <code className="font-mono">findaroom serve</code> running?)
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }

@@ -121,7 +121,11 @@ export function PollView() {
   if (error)
     return (
       <EmptyState title={error.status === 404 ? "This poll doesn't exist" : "Couldn't load the poll"}>
-        {error.status === 404 ? "Check the link you were sent." : error.message}{" "}
+        {error.status === 404
+          ? "Check the link you were sent. Polls are also deleted 30 days after their last day."
+          : error.status === 429
+            ? "You're going a bit fast. Wait a minute, then reload."
+            : "Check your connection and try again in a moment."}{" "}
         <Link href="/poll/new" className="font-medium text-accent-deep hover:underline">
           Start a new poll
         </Link>
@@ -258,6 +262,9 @@ export function PollView() {
               </ul>
             )}
             {poll.answers.length > 1 && <p className="text-xs text-ink-3">Hover a name to see their times on the Everyone view.</p>}
+            <p className="border-t border-line pt-3 text-xs text-ink-3">
+              This poll and everyone&apos;s answers are deleted after {shortDay(poll.expires_on)}.
+            </p>
           </section>
         </div>
       </div>
